@@ -21,13 +21,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener as TokioListener;
 use tokio_tungstenite::tungstenite::Message;
 
-fn spawn_normal_respond(
-    gw_port: u16,
-    gw_key: String,
-    tid: String,
-    mode: MockMode,
-    delay_ms: u64,
-) {
+fn spawn_normal_respond(gw_port: u16, gw_key: String, tid: String, mode: MockMode, delay_ms: u64) {
     tokio::spawn(async move {
         if delay_ms > 0 {
             tokio::time::sleep(Duration::from_millis(delay_ms)).await;
@@ -532,12 +526,8 @@ async fn managed_detach_wait_commits_and_keeps_original_status() {
     let root = isolated_repo(&gateway);
     let before = git_in(&root, &["status", "--porcelain=v1", "-z"]);
     let head = git_in(&root, &["rev-parse", "HEAD"]);
-    let (chrome, _) = spawn_mock_chrome(
-        gateway.port,
-        gateway.key.clone(),
-        MockMode::IsolatedPatch,
-    )
-    .await;
+    let (chrome, _) =
+        spawn_mock_chrome(gateway.port, gateway.key.clone(), MockMode::IsolatedPatch).await;
     let port = gateway.port.to_string();
     let dispatch = run_cli(
         [
@@ -746,7 +736,12 @@ fn assert_recovered_report(report: &Value, requested: &std::path::Path, contents
 #[tokio::test]
 async fn delegate_preflight_failures_return_exit_code_one() {
     let gw_no_delegate = GatewayGuard::spawn(false).await;
-    let out = run_cli(delegate_args(gw_no_delegate.port, free_port(), &["--prompt", "test"])).await;
+    let out = run_cli(delegate_args(
+        gw_no_delegate.port,
+        free_port(),
+        &["--prompt", "test"],
+    ))
+    .await;
     assert_eq!(out.status.code(), Some(10));
     assert!(String::from_utf8_lossy(&out.stderr).contains("delegate disabled"));
     let err_json: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -755,7 +750,12 @@ async fn delegate_preflight_failures_return_exit_code_one() {
     assert_eq!(err_json["reason"], "gateway_unreachable");
 
     let gw_ok = GatewayGuard::spawn(true).await;
-    let out = run_cli(delegate_args(gw_ok.port, free_port(), &["--prompt", "test"])).await;
+    let out = run_cli(delegate_args(
+        gw_ok.port,
+        free_port(),
+        &["--prompt", "test"],
+    ))
+    .await;
     assert_eq!(out.status.code(), Some(12));
     assert!(String::from_utf8_lossy(&out.stderr).contains("Chrome CDP"));
     let err_json2: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -771,29 +771,47 @@ async fn delegate_new_chat_continue_markdown_and_selectors_work() {
         spawn_mock_chrome(gw.port, gw.key.clone(), MockMode::NormalMcp).await;
 
     let sel_file = gw._dir.path().join("selectors.toml");
-    fs::write(&sel_file, "input = ['div.ql-editor[contenteditable=\"true\"]']\n").unwrap();
+    fs::write(
+        &sel_file,
+        "input = ['div.ql-editor[contenteditable=\"true\"]']\n",
+    )
+    .unwrap();
 
     // 1. --new-chat with --mention, --constraint, --acceptance, --context-file, --selectors
     let out = run_cli(delegate_args(
         gw.port,
         cdp_port,
         &[
-            "--prompt", "Implement X",
-            "--constraint", "pure rust",
-            "--acceptance-note", "tests pass",
-            "--context-file", "src/lib.rs",
-            "--selectors", sel_file.to_str().unwrap(),
-            "--mention", "gemlatch",
+            "--prompt",
+            "Implement X",
+            "--constraint",
+            "pure rust",
+            "--acceptance-note",
+            "tests pass",
+            "--context-file",
+            "src/lib.rs",
+            "--selectors",
+            sel_file.to_str().unwrap(),
+            "--mention",
+            "gemlatch",
             "--new-chat",
-            "--timeout-sec", "15",
-            "--format", "json",
+            "--timeout-sec",
+            "15",
+            "--format",
+            "json",
         ],
     ))
     .await;
     let report = cli_json(&out, 0);
     assert_eq!(report["status"], "completed");
-    assert!(out.stdout.len() <= 3072, "compact stdout exceeded 3072 bytes: {}", out.stdout.len());
-    let report_path = report["report_path"].as_str().expect("delegate must write report_path");
+    assert!(
+        out.stdout.len() <= 3072,
+        "compact stdout exceeded 3072 bytes: {}",
+        out.stdout.len()
+    );
+    let report_path = report["report_path"]
+        .as_str()
+        .expect("delegate must write report_path");
     assert!(report.get("ledger_summary").is_none());
     assert!(report.get("verification").is_none());
     let full_report: Value =
@@ -811,16 +829,26 @@ async fn delegate_new_chat_continue_markdown_and_selectors_work() {
         gw.port,
         cdp_port,
         &[
-            "--prompt", "Follow up review",
-            "--review-feedback", "Tighten error handling",
-            "--mention", "gemlatch",
+            "--prompt",
+            "Follow up review",
+            "--review-feedback",
+            "Tighten error handling",
+            "--mention",
+            "gemlatch",
             "--continue",
-            "--timeout-sec", "15",
-            "--format", "markdown",
+            "--timeout-sec",
+            "15",
+            "--format",
+            "markdown",
         ],
     ))
     .await;
-    assert_eq!(out2.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out2.stderr));
+    assert_eq!(
+        out2.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
     assert!(String::from_utf8_lossy(&out2.stdout).contains("## GemLatch Delegate Report"));
     assert!(!inserted.lock().unwrap().iter().any(|s| s == "@"));
 }
@@ -830,9 +858,17 @@ async fn login_approval_and_timeout_exit_cleanly_without_leaking_active_task() {
     // 1. Login redirect -> exit 4, no ghost task
     let gw = GatewayGuard::spawn(true).await;
     let (cdp_port, _) = spawn_mock_chrome(gw.port, gw.key.clone(), MockMode::LoginRedirect).await;
-    let out = run_cli(delegate_args(gw.port, cdp_port, &["--prompt", "Check", "--timeout-sec", "15"])).await;
+    let out = run_cli(delegate_args(
+        gw.port,
+        cdp_port,
+        &["--prompt", "Check", "--timeout-sec", "15"],
+    ))
+    .await;
     assert_eq!(out.status.code(), Some(4));
-    assert!(gw.active_task_id().await.is_none(), "login redirect must finalize task");
+    assert!(
+        gw.active_task_id().await.is_none(),
+        "login redirect must finalize task"
+    );
 
     let blocked_parent = gw._dir.path().join("blocked-report-parent");
     fs::write(&blocked_parent, "not a directory").unwrap();
@@ -841,17 +877,27 @@ async fn login_approval_and_timeout_exit_cleanly_without_leaking_active_task() {
 
     // 2. Approval card during an MCP acceptance call ignores the approval timeout.
     let (cdp_port2, _) = spawn_mock_chrome(gw.port, gw.key.clone(), MockMode::ApprovalCard).await;
-    let long_acceptance = if cfg!(windows) { "Start-Sleep -Seconds 15" } else { "sleep 15" };
+    let long_acceptance = if cfg!(windows) {
+        "Start-Sleep -Seconds 15"
+    } else {
+        "sleep 15"
+    };
     let out2 = run_cli(delegate_args(
         gw.port,
         cdp_port2,
         &[
-            "--prompt", "Needs approval",
-            "--acceptance", long_acceptance,
-            "--approval-timeout-sec", "120",
-            "--report-path", &report_path_str,
-            "--format", "json",
-            "--timeout-sec", "15",
+            "--prompt",
+            "Needs approval",
+            "--acceptance",
+            long_acceptance,
+            "--approval-timeout-sec",
+            "120",
+            "--report-path",
+            &report_path_str,
+            "--format",
+            "json",
+            "--timeout-sec",
+            "15",
         ],
     ))
     .await;
@@ -863,12 +909,24 @@ async fn login_approval_and_timeout_exit_cleanly_without_leaking_active_task() {
     assert_eq!(report["status"], "needs_human");
     assert_recovered_report(&report, &report_path, APPROVAL_PARTIAL);
     let task_id = report["task_id"].as_str().unwrap();
-    let snapshot: Value = get_json(gw.port, &format!("/local/tasks/{task_id}"), Duration::from_secs(2))
-        .await
-        .unwrap();
+    let snapshot: Value = get_json(
+        gw.port,
+        &format!("/local/tasks/{task_id}"),
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
     assert_eq!(snapshot["task"]["status"], "needs_human");
-    assert!(snapshot["mcp_heartbeat"]["in_flight_calls"].as_u64().unwrap() > 0);
-    assert!(gw.active_task_id().await.is_none(), "approval card must finalize task");
+    assert!(
+        snapshot["mcp_heartbeat"]["in_flight_calls"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert!(
+        gw.active_task_id().await.is_none(),
+        "approval card must finalize task"
+    );
 
     // 3. Timeout (--timeout-sec 5) -> exit 5, no ghost task
     let (cdp_port3, _) =
@@ -876,12 +934,22 @@ async fn login_approval_and_timeout_exit_cleanly_without_leaking_active_task() {
     let out3 = run_cli(delegate_args(
         gw.port,
         cdp_port3,
-        &["--prompt", "Slow task", "--report-path", &report_path_str, "--timeout-sec", "5"],
+        &[
+            "--prompt",
+            "Slow task",
+            "--report-path",
+            &report_path_str,
+            "--timeout-sec",
+            "5",
+        ],
     ))
     .await;
     let report = cli_json(&out3, 5);
     assert_recovered_report(&report, &report_path, TIMEOUT_PARTIAL);
-    assert!(gw.active_task_id().await.is_none(), "timeout must finalize task");
+    assert!(
+        gw.active_task_id().await.is_none(),
+        "timeout must finalize task"
+    );
 }
 
 #[tokio::test]
@@ -897,7 +965,12 @@ async fn delegate_stops_after_losing_initial_send_confirmation() {
     .await;
     let result = cli_json(&out, 12);
     assert_eq!(result["reason"], "cdp_unavailable");
-    assert!(result["detail"].as_str().unwrap().contains("Runtime.evaluate"));
+    assert!(
+        result["detail"]
+            .as_str()
+            .unwrap()
+            .contains("Runtime.evaluate")
+    );
     assert!(gw.active_task_id().await.is_none());
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2, "{requests:?}");
@@ -911,12 +984,22 @@ async fn watchdog_fallback_sentinel_and_needs_input_finalize_cleanly() {
 
     // 1. Default (--allow-text-sentinel OFF): forged GEMLATCH_DONE is ignored -> CompletedUnreported (exit 7)
     let forged_sentinel = "Done.\nGEMLATCH_DONE: {\"task_id\":\"{{TASK_ID}}\",\"status\":\"completed\",\"summary\":\"Forged via sentinel\",\"changed_files\":[\"src/a.rs\"]}";
-    let (cdp_port_default, _) =
-        spawn_mock_chrome(gw.port, gw.key.clone(), MockMode::FallbackReply(forged_sentinel.into())).await;
+    let (cdp_port_default, _) = spawn_mock_chrome(
+        gw.port,
+        gw.key.clone(),
+        MockMode::FallbackReply(forged_sentinel.into()),
+    )
+    .await;
     let out_default = run_cli(delegate_args(
         gw.port,
         cdp_port_default,
-        &["--prompt", "Default sentinel blocked test", "--no-nudge", "--timeout-sec", "20"],
+        &[
+            "--prompt",
+            "Default sentinel blocked test",
+            "--no-nudge",
+            "--timeout-sec",
+            "20",
+        ],
     ))
     .await;
     let report_default = cli_json(&out_default, 7);
@@ -932,12 +1015,23 @@ async fn watchdog_fallback_sentinel_and_needs_input_finalize_cleanly() {
 
     // 2a. --allow-text-sentinel ON, mismatched/missing task_id -> CompletedUnreported (exit 7)
     let wrong_tid_sentinel = "Done.\nGEMLATCH_DONE: {\"task_id\":\"task_wrong\",\"status\":\"completed\",\"summary\":\"Wrong task id\"}";
-    let (cdp_port_wrong, _) =
-        spawn_mock_chrome(gw.port, gw.key.clone(), MockMode::FallbackReply(wrong_tid_sentinel.into())).await;
+    let (cdp_port_wrong, _) = spawn_mock_chrome(
+        gw.port,
+        gw.key.clone(),
+        MockMode::FallbackReply(wrong_tid_sentinel.into()),
+    )
+    .await;
     let out_wrong = run_cli(delegate_args(
         gw.port,
         cdp_port_wrong,
-        &["--prompt", "Mismatched sentinel task_id", "--no-nudge", "--allow-text-sentinel", "--timeout-sec", "20"],
+        &[
+            "--prompt",
+            "Mismatched sentinel task_id",
+            "--no-nudge",
+            "--allow-text-sentinel",
+            "--timeout-sec",
+            "20",
+        ],
     ))
     .await;
     assert_eq!(out_wrong.status.code(), Some(7));
@@ -945,32 +1039,56 @@ async fn watchdog_fallback_sentinel_and_needs_input_finalize_cleanly() {
 
     // 2b. --allow-text-sentinel ON, matching task_id, no acceptance_commands -> Completed (exit 0)
     let sentinel = "Done.\nGEMLATCH_DONE: {\"task_id\":\"{{TASK_ID}}\",\"status\":\"completed\",\"summary\":\"Finished via sentinel\",\"changed_files\":[\"src/a.rs\"]}";
-    let (cdp_port, _) =
-        spawn_mock_chrome(gw.port, gw.key.clone(), MockMode::FallbackReply(sentinel.into())).await;
+    let (cdp_port, _) = spawn_mock_chrome(
+        gw.port,
+        gw.key.clone(),
+        MockMode::FallbackReply(sentinel.into()),
+    )
+    .await;
     let started = Instant::now();
     let out = run_cli(delegate_args(
         gw.port,
         cdp_port,
-        &["--prompt", "Sentinel test", "--no-nudge", "--allow-text-sentinel", "--timeout-sec", "20"],
+        &[
+            "--prompt",
+            "Sentinel test",
+            "--no-nudge",
+            "--allow-text-sentinel",
+            "--timeout-sec",
+            "20",
+        ],
     ))
     .await;
     let report = cli_json(&out, 0);
-    assert!(started.elapsed() >= Duration::from_secs(4), "must not 0ms-spin");
+    assert!(
+        started.elapsed() >= Duration::from_secs(4),
+        "must not 0ms-spin"
+    );
     assert_eq!(report["summary"], "Finished via sentinel");
-    assert!(gw.active_task_id().await.is_none(), "sentinel fallback must finalize task");
+    assert!(
+        gw.active_task_id().await.is_none(),
+        "sentinel fallback must finalize task"
+    );
 
     // 3. --allow-text-sentinel ON + matching task_id + acceptance_commands -> forced CompletedUnreported (exit 7)
-    let (cdp_port_acc, _) =
-        spawn_mock_chrome(gw.port, gw.key.clone(), MockMode::FallbackReply(sentinel.into())).await;
+    let (cdp_port_acc, _) = spawn_mock_chrome(
+        gw.port,
+        gw.key.clone(),
+        MockMode::FallbackReply(sentinel.into()),
+    )
+    .await;
     let out_acc = run_cli(delegate_args(
         gw.port,
         cdp_port_acc,
         &[
-            "--prompt", "Sentinel with acceptance gate",
-            "--acceptance", "cargo --version",
+            "--prompt",
+            "Sentinel with acceptance gate",
+            "--acceptance",
+            "cargo --version",
             "--no-nudge",
             "--allow-text-sentinel",
-            "--timeout-sec", "20",
+            "--timeout-sec",
+            "20",
         ],
     ))
     .await;
@@ -978,11 +1096,19 @@ async fn watchdog_fallback_sentinel_and_needs_input_finalize_cleanly() {
     assert_eq!(report_acc["status"], "completed_unreported");
     assert_eq!(report_acc["acceptance_passed"], false);
     assert!(
-        report_acc["risk_points"].as_array().unwrap().iter().any(|v| v.as_str().is_some_and(|s| s.contains("服务端验收门未执行"))),
+        report_acc["risk_points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str().is_some_and(|s| s.contains("服务端验收门未执行"))),
         "missing risk_points notice: {report_acc}"
     );
     assert!(
-        report_acc["blockers"].as_array().unwrap().iter().any(|v| v.as_str().is_some_and(|s| s.contains("服务端验收门未执行"))),
+        report_acc["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str().is_some_and(|s| s.contains("服务端验收门未执行"))),
         "missing blockers notice: {report_acc}"
     );
     assert!(gw.active_task_id().await.is_none());
@@ -997,11 +1123,25 @@ async fn watchdog_fallback_sentinel_and_needs_input_finalize_cleanly() {
     let out2 = run_cli(delegate_args(
         gw.port,
         cdp_port2,
-        &["--prompt", "Ambiguous task", "--no-nudge", "--timeout-sec", "20"],
+        &[
+            "--prompt",
+            "Ambiguous task",
+            "--no-nudge",
+            "--timeout-sec",
+            "20",
+        ],
     ))
     .await;
-    assert_eq!(out2.status.code(), Some(3), "stderr: {}", String::from_utf8_lossy(&out2.stderr));
-    assert!(gw.active_task_id().await.is_none(), "needs_input fallback must finalize task");
+    assert_eq!(
+        out2.status.code(),
+        Some(3),
+        "stderr: {}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    assert!(
+        gw.active_task_id().await.is_none(),
+        "needs_input fallback must finalize task"
+    );
 }
 
 async fn verify_nonce_case(template: &str, case: NonceCase) {
@@ -1136,13 +1276,26 @@ async fn recon_sentinel_fallback_honors_flag_and_task_id() {
     let matching_reply = "Findings summary.\nGEMLATCH_DONE: {\"task_id\":\"{{TASK_ID}}\",\"status\":\"completed\",\"summary\":\"Recon sentinel summary\"}\n<<>>\nComplete";
 
     // 1. With --allow-text-sentinel and matching task_id -> exit 0, preserves summary/status.
-    let (cdp_ok, _) =
-        spawn_mock_chrome(gw.port, gw.key.clone(), MockMode::FallbackReply(matching_reply.into())).await;
+    let (cdp_ok, _) = spawn_mock_chrome(
+        gw.port,
+        gw.key.clone(),
+        MockMode::FallbackReply(matching_reply.into()),
+    )
+    .await;
     let ok_rep = cli_json(
         &run_cli(delegate_args(
             gw.port,
             cdp_ok,
-            &["--prompt", "Recon sentinel test", "--template", "recon", "--no-nudge", "--allow-text-sentinel", "--timeout-sec", "20"],
+            &[
+                "--prompt",
+                "Recon sentinel test",
+                "--template",
+                "recon",
+                "--no-nudge",
+                "--allow-text-sentinel",
+                "--timeout-sec",
+                "20",
+            ],
         ))
         .await,
         0,
@@ -1152,12 +1305,24 @@ async fn recon_sentinel_fallback_honors_flag_and_task_id() {
     assert!(gw.active_task_id().await.is_none());
 
     // 2. Without --allow-text-sentinel -> fail closed, exit 7.
-    let (cdp_disabled, _) =
-        spawn_mock_chrome(gw.port, gw.key.clone(), MockMode::FallbackReply(matching_reply.into())).await;
+    let (cdp_disabled, _) = spawn_mock_chrome(
+        gw.port,
+        gw.key.clone(),
+        MockMode::FallbackReply(matching_reply.into()),
+    )
+    .await;
     let disabled_out = run_cli(delegate_args(
         gw.port,
         cdp_disabled,
-        &["--prompt", "Recon sentinel disabled", "--template", "recon", "--no-nudge", "--timeout-sec", "20"],
+        &[
+            "--prompt",
+            "Recon sentinel disabled",
+            "--template",
+            "recon",
+            "--no-nudge",
+            "--timeout-sec",
+            "20",
+        ],
     ))
     .await;
     assert_eq!(disabled_out.status.code(), Some(7));
@@ -1165,12 +1330,25 @@ async fn recon_sentinel_fallback_honors_flag_and_task_id() {
 
     // 3. With --allow-text-sentinel but wrong task_id -> fail closed, exit 7.
     let wrong_reply = "Findings summary.\nGEMLATCH_DONE: {\"task_id\":\"t_wrong_id\",\"status\":\"completed\",\"summary\":\"Wrong\"}\n<<>>\nComplete";
-    let (cdp_wrong, _) =
-        spawn_mock_chrome(gw.port, gw.key.clone(), MockMode::FallbackReply(wrong_reply.into())).await;
+    let (cdp_wrong, _) = spawn_mock_chrome(
+        gw.port,
+        gw.key.clone(),
+        MockMode::FallbackReply(wrong_reply.into()),
+    )
+    .await;
     let wrong_out = run_cli(delegate_args(
         gw.port,
         cdp_wrong,
-        &["--prompt", "Recon sentinel wrong id", "--template", "recon", "--no-nudge", "--allow-text-sentinel", "--timeout-sec", "20"],
+        &[
+            "--prompt",
+            "Recon sentinel wrong id",
+            "--template",
+            "recon",
+            "--no-nudge",
+            "--allow-text-sentinel",
+            "--timeout-sec",
+            "20",
+        ],
     ))
     .await;
     assert_eq!(wrong_out.status.code(), Some(7));
@@ -1285,7 +1463,16 @@ async fn delegate_enforces_task_mode_and_hydrogen_model_fail_closed() {
         &run_cli(delegate_args(
             gw.port,
             bad_cdp,
-            &["--prompt", "must not send to neon", "--ui-mode", "task", "--web-model", "Hydrogen", "--timeout-sec", "15"],
+            &[
+                "--prompt",
+                "must not send to neon",
+                "--ui-mode",
+                "task",
+                "--web-model",
+                "Hydrogen",
+                "--timeout-sec",
+                "15",
+            ],
         ))
         .await,
         13,
@@ -1293,8 +1480,14 @@ async fn delegate_enforces_task_mode_and_hydrogen_model_fail_closed() {
     assert_eq!(rej_json["ok"], false);
     assert_eq!(rej_json["exit_code"], 13);
     assert_eq!(rej_json["reason"], "gate_mismatch");
-    assert!(bad_inserted.lock().unwrap().is_empty(), "must never insert prompt text when UI mode/model gate fails");
-    assert!(gw.active_task_id().await.is_none(), "rejected task must be cleanly cancelled on the task bus");
+    assert!(
+        bad_inserted.lock().unwrap().is_empty(),
+        "must never insert prompt text when UI mode/model gate fails"
+    );
+    assert!(
+        gw.active_task_id().await.is_none(),
+        "rejected task must be cleanly cancelled on the task bus"
+    );
 
     // 2. Matching Task + Hydrogen passes gate and records both in report.
     let (good_cdp, _) =
@@ -1303,7 +1496,18 @@ async fn delegate_enforces_task_mode_and_hydrogen_model_fail_closed() {
         &run_cli(delegate_args(
             gw.port,
             good_cdp,
-            &["--prompt", "run on task + hydrogen", "--mention", "gemlatch", "--ui-mode", "task", "--web-model", "Hydrogen", "--timeout-sec", "15"],
+            &[
+                "--prompt",
+                "run on task + hydrogen",
+                "--mention",
+                "gemlatch",
+                "--ui-mode",
+                "task",
+                "--web-model",
+                "Hydrogen",
+                "--timeout-sec",
+                "15",
+            ],
         ))
         .await,
         0,
@@ -1318,16 +1522,36 @@ async fn delegate_enforces_task_mode_and_hydrogen_model_fail_closed() {
         &run_cli(delegate_args(
             gw.port,
             switch_cdp,
-            &["--prompt", "switch before sending", "--mention", "gemlatch", "--ui-mode", "task", "--web-model", "Hydrogen", "--timeout-sec", "15"],
+            &[
+                "--prompt",
+                "switch before sending",
+                "--mention",
+                "gemlatch",
+                "--ui-mode",
+                "task",
+                "--web-model",
+                "Hydrogen",
+                "--timeout-sec",
+                "15",
+            ],
         ))
         .await,
         0,
     );
     assert_eq!(sent["ui_mode"], "task");
     let actions = switched_input.lock().unwrap();
-    let click = actions.iter().position(|action| action == "mode click").unwrap();
-    let prompt = actions.iter().position(|action| action.contains("task_id=\"")).unwrap();
-    assert!(click < prompt, "mode switch must precede prompt insertion: {actions:?}");
+    let click = actions
+        .iter()
+        .position(|action| action == "mode click")
+        .unwrap();
+    let prompt = actions
+        .iter()
+        .position(|action| action.contains("task_id=\""))
+        .unwrap();
+    assert!(
+        click < prompt,
+        "mode switch must precede prompt insertion: {actions:?}"
+    );
 }
 
 #[tokio::test]
@@ -1336,7 +1560,10 @@ async fn cli_version_and_watchdog_session_url_update_work() {
         let out = run_cli(vec![flag.into()]).await;
         assert_eq!(out.status.code(), Some(0));
         let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(stdout.contains(&format!("gemlatch {}", env!("CARGO_PKG_VERSION"))), "unexpected {flag} output: {stdout}");
+        assert!(
+            stdout.contains(&format!("gemlatch {}", env!("CARGO_PKG_VERSION"))),
+            "unexpected {flag} output: {stdout}"
+        );
     }
 
     let gw = GatewayGuard::spawn(true).await;
@@ -1346,17 +1573,31 @@ async fn cli_version_and_watchdog_session_url_update_work() {
         &run_cli(delegate_args(
             gw.port,
             cdp_port,
-            &["--prompt", "verify session url writeback", "--mention", "gemlatch", "--new-chat", "--timeout-sec", "15"],
+            &[
+                "--prompt",
+                "verify session url writeback",
+                "--mention",
+                "gemlatch",
+                "--new-chat",
+                "--timeout-sec",
+                "15",
+            ],
         ))
         .await,
         0,
     );
-    assert_eq!(report["chat_url"], "https://gemini.google.com/app/9f3eb000901ad530");
+    assert_eq!(
+        report["chat_url"],
+        "https://gemini.google.com/app/9f3eb000901ad530"
+    );
     let saved: Value = serde_json::from_slice(
         &fs::read(gw._dir.path().join("root/.mcp-trash/delegate-session.json")).unwrap(),
     )
     .unwrap();
-    assert_eq!(saved["chat_url"], "https://gemini.google.com/app/9f3eb000901ad530");
+    assert_eq!(
+        saved["chat_url"],
+        "https://gemini.google.com/app/9f3eb000901ad530"
+    );
 }
 
 #[tokio::test]
@@ -1371,13 +1612,30 @@ async fn delegate_with_workspace_flag_auto_switches_gateway_before_submit() {
         &run_cli(delegate_args(
             gw.port,
             cdp_port,
-            &["--prompt", "Run in switched workspace", "--workspace", &target_ws_str, "--mention", "gemlatch", "--new-chat", "--timeout-sec", "15", "--format", "json"],
+            &[
+                "--prompt",
+                "Run in switched workspace",
+                "--workspace",
+                &target_ws_str,
+                "--mention",
+                "gemlatch",
+                "--new-chat",
+                "--timeout-sec",
+                "15",
+                "--format",
+                "json",
+            ],
         ))
         .await,
         0,
     );
-    let health: Value = get_json(gw.port, "/health", Duration::from_secs(2)).await.unwrap();
-    assert!(health["root"].as_str().unwrap().ends_with("other_project"), "{health}");
+    let health: Value = get_json(gw.port, "/health", Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert!(
+        health["root"].as_str().unwrap().ends_with("other_project"),
+        "{health}"
+    );
     assert!(target_ws.join(".mcp-trash/delegate-session.json").is_file());
 }
 
@@ -1391,13 +1649,19 @@ async fn delegate_writes_full_report_to_custom_report_path() {
         gw.port,
         cdp_port,
         &[
-            "--prompt", "Custom report path test",
-            "--report-path", &custom_report_str,
-            "--max-stdout-bytes", "2048",
-            "--mention", "gemlatch",
+            "--prompt",
+            "Custom report path test",
+            "--report-path",
+            &custom_report_str,
+            "--max-stdout-bytes",
+            "2048",
+            "--mention",
+            "gemlatch",
             "--new-chat",
-            "--timeout-sec", "15",
-            "--format", "json",
+            "--timeout-sec",
+            "15",
+            "--format",
+            "json",
         ],
     ))
     .await;
@@ -1419,7 +1683,16 @@ async fn candidate_model_fallback_works() {
         &run_cli(delegate_args(
             gw.port,
             fb_cdp,
-            &["--prompt", "fallback model test", "--ui-mode", "task", "--web-model", "Hydrogen,Pro", "--timeout-sec", "15"],
+            &[
+                "--prompt",
+                "fallback model test",
+                "--ui-mode",
+                "task",
+                "--web-model",
+                "Hydrogen,Pro",
+                "--timeout-sec",
+                "15",
+            ],
         ))
         .await,
         0,
@@ -1428,13 +1701,26 @@ async fn candidate_model_fallback_works() {
     assert_eq!(fb_rep["requested_models"], json!(["Hydrogen", "Pro"]));
 
     // 1b. Disabled Carbon skipped -> falls back cleanly to Neon, exit 0.
-    let (fb_carbon_cdp, _) =
-        spawn_mock_chrome(gw.port, gw.key.clone(), MockMode::FallbackModelCarbonDisabledNeon).await;
+    let (fb_carbon_cdp, _) = spawn_mock_chrome(
+        gw.port,
+        gw.key.clone(),
+        MockMode::FallbackModelCarbonDisabledNeon,
+    )
+    .await;
     let fb_carbon_rep = cli_json(
         &run_cli(delegate_args(
             gw.port,
             fb_carbon_cdp,
-            &["--prompt", "fallback disabled carbon test", "--ui-mode", "task", "--web-model", "Carbon,Neon,Hydrogen", "--timeout-sec", "15"],
+            &[
+                "--prompt",
+                "fallback disabled carbon test",
+                "--ui-mode",
+                "task",
+                "--web-model",
+                "Carbon,Neon,Hydrogen",
+                "--timeout-sec",
+                "15",
+            ],
         ))
         .await,
         0,
@@ -1442,13 +1728,26 @@ async fn candidate_model_fallback_works() {
     assert_eq!(fb_carbon_rep["web_model"], "Neon");
 
     // 1c. Unswitchable Carbon + unavailable Neon -> falls back to already-active Hydrogen, exit 0.
-    let (fb_active_cdp, _) =
-        spawn_mock_chrome(gw.port, gw.key.clone(), MockMode::FallbackModelAlreadyActiveHydrogen).await;
+    let (fb_active_cdp, _) = spawn_mock_chrome(
+        gw.port,
+        gw.key.clone(),
+        MockMode::FallbackModelAlreadyActiveHydrogen,
+    )
+    .await;
     let fb_active_rep = cli_json(
         &run_cli(delegate_args(
             gw.port,
             fb_active_cdp,
-            &["--prompt", "fallback already active hydrogen test", "--ui-mode", "task", "--web-model", "Carbon,Neon,Hydrogen", "--timeout-sec", "15"],
+            &[
+                "--prompt",
+                "fallback already active hydrogen test",
+                "--ui-mode",
+                "task",
+                "--web-model",
+                "Carbon,Neon,Hydrogen",
+                "--timeout-sec",
+                "15",
+            ],
         ))
         .await,
         0,
@@ -1732,9 +2031,23 @@ async fn new_chat_reuses_idle_fresh_app_tab_and_accepts_interactive_ready_state(
             if req_line.contains("/json/new") {
                 *nt_http.lock().unwrap() += 1;
             }
-            let existing = cdp_tab("TAB_OLD_CHAT", "Gemini", "https://gemini.google.com/app/already_used_chat", ws_port);
-            let idle = cdp_tab("TAB_FRESH_IDLE", "Google Gemini", "https://gemini.google.com/app", ws_port);
-            let body = if req_line.contains("/json/new") { idle.to_string() } else { json!([existing, idle]).to_string() };
+            let existing = cdp_tab(
+                "TAB_OLD_CHAT",
+                "Gemini",
+                "https://gemini.google.com/app/already_used_chat",
+                ws_port,
+            );
+            let idle = cdp_tab(
+                "TAB_FRESH_IDLE",
+                "Google Gemini",
+                "https://gemini.google.com/app",
+                ws_port,
+            );
+            let body = if req_line.contains("/json/new") {
+                idle.to_string()
+            } else {
+                json!([existing, idle]).to_string()
+            };
             ("application/json", body)
         },
         move |_| {
@@ -1744,8 +2057,16 @@ async fn new_chat_reuses_idle_fresh_app_tab_and_accepts_interactive_ready_state(
                 let result = match req["method"].as_str().unwrap_or("") {
                     "Input.insertText" => {
                         inserted = true;
-                        if let Some(tid) = extract_task_id(req["params"]["text"].as_str().unwrap_or("")) {
-                            spawn_normal_respond(gw_port, gw_key.clone(), tid, MockMode::NormalTaskHydrogen, 80);
+                        if let Some(tid) =
+                            extract_task_id(req["params"]["text"].as_str().unwrap_or(""))
+                        {
+                            spawn_normal_respond(
+                                gw_port,
+                                gw_key.clone(),
+                                tid,
+                                MockMode::NormalTaskHydrogen,
+                                80,
+                            );
                         }
                         json!({})
                     }
@@ -1786,14 +2107,34 @@ async fn new_chat_reuses_idle_fresh_app_tab_and_accepts_interactive_ready_state(
         &run_cli(delegate_args(
             gw.port,
             http_port,
-            &["--task-file", task_file.to_str().unwrap(), "--mention", "MY", "--ui-mode", "task", "--web-model", "Hydrogen", "--new-chat", "--format", "json"],
+            &[
+                "--task-file",
+                task_file.to_str().unwrap(),
+                "--mention",
+                "MY",
+                "--ui-mode",
+                "task",
+                "--web-model",
+                "Hydrogen",
+                "--new-chat",
+                "--format",
+                "json",
+            ],
         ))
         .await,
         0,
     );
-    assert_eq!(*new_tab_calls.lock().unwrap(), 0, "should reuse idle fresh /app tab without calling /json/new");
+    assert_eq!(
+        *new_tab_calls.lock().unwrap(),
+        0,
+        "should reuse idle fresh /app tab without calling /json/new"
+    );
     assert!(
-        !activate_calls.lock().unwrap().iter().any(|line| line.contains("/json/activate/")),
+        !activate_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line.contains("/json/activate/")),
         "should stay zero-focus without activating reused tab"
     );
     // 1 probe from select_or_open_tab + at least 2 interactive probes in prepare_and_send.
@@ -1818,10 +2159,22 @@ async fn new_tab_ready_timeout_closes_leaked_tab_with_diagnostics() {
                 return ("text/plain", "Target activated".into());
             }
             let body = if req_line.contains("/json/new") {
-                cdp_tab("TAB_NEW_LEAK", "Google Gemini", "https://gemini.google.com/app", ws_port).to_string()
+                cdp_tab(
+                    "TAB_NEW_LEAK",
+                    "Google Gemini",
+                    "https://gemini.google.com/app",
+                    ws_port,
+                )
+                .to_string()
             } else {
                 // Only an already-used specific chat exists -> forces opening a new tab.
-                json!([cdp_tab("TAB_SPECIFIC", "Gemini", "https://gemini.google.com/app/specific123", ws_port)]).to_string()
+                json!([cdp_tab(
+                    "TAB_SPECIFIC",
+                    "Gemini",
+                    "https://gemini.google.com/app/specific123",
+                    ws_port
+                )])
+                .to_string()
             };
             ("application/json", body)
         },
@@ -1846,24 +2199,46 @@ async fn new_tab_ready_timeout_closes_leaked_tab_with_diagnostics() {
     let task_file = task_dir.path().join("timeout-task.md");
     fs::write(&task_file, "Timeout test").unwrap();
     let out = run_cli_with_env(
-        delegate_args(gw.port, http_port, &["--task-file", task_file.to_str().unwrap(), "--new-chat", "--format", "json"]),
+        delegate_args(
+            gw.port,
+            http_port,
+            &[
+                "--task-file",
+                task_file.to_str().unwrap(),
+                "--new-chat",
+                "--format",
+                "json",
+            ],
+        ),
         &[("GEMLATCH_READY_TIMEOUT_SEC", "1")],
     )
     .await;
     assert_eq!(out.status.code(), Some(12));
-    let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(combined.contains("within 1s"), "{combined}");
-    assert!(combined.contains("ready_state=\"interactive\""), "{combined}");
+    assert!(
+        combined.contains("ready_state=\"interactive\""),
+        "{combined}"
+    );
     assert!(combined.contains("input_ready=false"), "{combined}");
     assert!(
-        closed_tabs.lock().unwrap().iter().any(|line| line.contains("/json/close/TAB_NEW_LEAK")),
+        closed_tabs
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line.contains("/json/close/TAB_NEW_LEAK")),
         "newly opened tab must be closed on startup timeout: {:?}",
         *closed_tabs.lock().unwrap()
     );
 }
 
 #[tokio::test]
-async fn delegate_attach_validates_policy_uploads_before_send_and_fails_closed_on_preview_timeout() {
+async fn delegate_attach_validates_policy_uploads_before_send_and_fails_closed_on_preview_timeout()
+{
     let shots_dir = tempdir().unwrap();
     fs::write(shots_dir.path().join("pic.png"), "png-bytes").unwrap();
     let rr_arg = format!("shots={}", shots_dir.path().display());
@@ -1878,13 +2253,22 @@ async fn delegate_attach_validates_policy_uploads_before_send_and_fails_closed_o
     let out_reject = run_cli(delegate_args(
         gw.port,
         free_port(),
-        &["--prompt", "Inspect attached file", "--attach", outside_file.to_str().unwrap()],
+        &[
+            "--prompt",
+            "Inspect attached file",
+            "--attach",
+            outside_file.to_str().unwrap(),
+        ],
     ))
     .await;
     assert_eq!(out_reject.status.code(), Some(1));
     assert!(gw.active_task_id().await.is_none());
 
-    async fn spawn_attach_e2e_chrome(gw_port: u16, gw_key: String, stall_preview: bool) -> (u16, Arc<Mutex<Vec<String>>>) {
+    async fn spawn_attach_e2e_chrome(
+        gw_port: u16,
+        gw_key: String,
+        stall_preview: bool,
+    ) -> (u16, Arc<Mutex<Vec<String>>>) {
         let events = Arc::new(Mutex::new(Vec::<String>::new()));
         let events_ws = events.clone();
         let port = spawn_cdp_mock(
@@ -1949,30 +2333,63 @@ async fn delegate_attach_validates_policy_uploads_before_send_and_fails_closed_o
         &run_cli(delegate_args(
             gw.port,
             cdp_port_ok,
-            &["--prompt", "Analyze attached files", "--attach", "notes.txt", "--attach", "@shots/pic.png", "--format", "json"],
+            &[
+                "--prompt",
+                "Analyze attached files",
+                "--attach",
+                "notes.txt",
+                "--attach",
+                "@shots/pic.png",
+                "--format",
+                "json",
+            ],
         ))
         .await,
         0,
     );
     {
         let evs = events_ok.lock().unwrap();
-        let attach_pos = evs.iter().position(|e| e == "setFileInputFiles:2").expect("expected setFileInputFiles:2");
-        let insert_pos = evs.iter().position(|e| e.starts_with("insertText:")).expect("expected insertText");
+        let attach_pos = evs
+            .iter()
+            .position(|e| e == "setFileInputFiles:2")
+            .expect("expected setFileInputFiles:2");
+        let insert_pos = evs
+            .iter()
+            .position(|e| e.starts_with("insertText:"))
+            .expect("expected insertText");
         assert!(attach_pos < insert_pos, "events={evs:?}");
-        assert!(evs[insert_pos].contains("2 file(s) are attached directly"), "{}", evs[insert_pos]);
+        assert!(
+            evs[insert_pos].contains("2 file(s) are attached directly"),
+            "{}",
+            evs[insert_pos]
+        );
     }
 
     // 3. Stalled preview readiness fails with exit code 12, cancels task, and sends zero prompts.
     let (cdp_port_fail, events_fail) = spawn_attach_e2e_chrome(gw.port, gw.key.clone(), true).await;
     let out_fail = run_cli_with_env(
-        delegate_args(gw.port, cdp_port_fail, &["--prompt", "Should not be sent", "--attach", "notes.txt", "--format", "json"]),
+        delegate_args(
+            gw.port,
+            cdp_port_fail,
+            &[
+                "--prompt",
+                "Should not be sent",
+                "--attach",
+                "notes.txt",
+                "--format",
+                "json",
+            ],
+        ),
         &[("GEMLATCH_ATTACH_TIMEOUT_SEC", "1")],
     )
     .await;
     assert_eq!(out_fail.status.code(), Some(12));
     assert!(gw.active_task_id().await.is_none());
     let evs_fail = events_fail.lock().unwrap();
-    assert!(!evs_fail.iter().any(|e| e.starts_with("insertText:")), "must never send prompt when attachment preview fails: {evs_fail:?}");
+    assert!(
+        !evs_fail.iter().any(|e| e.starts_with("insertText:")),
+        "must never send prompt when attachment preview fails: {evs_fail:?}"
+    );
 }
 
 fn eval_inline_remy_card_click(expr: &str) -> (bool, Option<String>) {
@@ -2099,6 +2516,7 @@ process.stdout.write(JSON.stringify({ clicked: !!result, label: clickedLabel }))
 "#;
 
     let output = Command::new("node")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
         .args(["-e", harness, expr])
         .output()
         .expect("node must be available to evaluate DOM click script");
@@ -2123,17 +2541,38 @@ async fn conv_pool_reuses_existing_slot_with_prior_replies_and_hidden_ui_mode() 
     let ws_root = gw._dir.path().join("root");
     let slot_url = "https://gemini.google.com/app/poolslot9001";
     let pool = ConvPool::open_in(pool_dir.path().to_path_buf());
-    pool.mark_busy("TAB_POOL_REUSE", slot_url, Some(&ws_root), Some("gemlatch"), None, Some("Hydrogen"), None).unwrap();
-    pool.release_slot("TAB_POOL_REUSE", slot_url, true, None).unwrap();
+    pool.mark_busy(
+        "TAB_POOL_REUSE",
+        slot_url,
+        Some(&ws_root),
+        Some("gemlatch"),
+        None,
+        Some("Hydrogen"),
+        None,
+    )
+    .unwrap();
+    pool.release_slot("TAB_POOL_REUSE", slot_url, true, None)
+        .unwrap();
 
     let new_tab_calls = Arc::new(Mutex::new(0usize));
     let inserted_texts = Arc::new(Mutex::new(Vec::<String>::new()));
-    let (nt_http, ins_ws, gw_port, gw_key) = (new_tab_calls.clone(), inserted_texts.clone(), gw.port, gw.key.clone());
+    let (nt_http, ins_ws, gw_port, gw_key) = (
+        new_tab_calls.clone(),
+        inserted_texts.clone(),
+        gw.port,
+        gw.key.clone(),
+    );
     let http_port = spawn_cdp_mock(
         move |req_line, ws_port| {
             let body = if req_line.contains("/json/new") {
                 *nt_http.lock().unwrap() += 1;
-                cdp_tab("TAB_UNEXPECTED_NEW", "Gemini", "https://gemini.google.com/app", ws_port).to_string()
+                cdp_tab(
+                    "TAB_UNEXPECTED_NEW",
+                    "Gemini",
+                    "https://gemini.google.com/app",
+                    ws_port,
+                )
+                .to_string()
             } else {
                 json!([cdp_tab("TAB_POOL_REUSE", "Gemini", slot_url, ws_port)]).to_string()
             };
@@ -2149,7 +2588,13 @@ async fn conv_pool_reuses_existing_slot_with_prior_replies_and_hidden_ui_mode() 
                         ins_ws.lock().unwrap().push(s.clone());
                         if let Some(tid) = extract_task_id(&s) {
                             prompt_sent = true;
-                            spawn_normal_respond(gw_port, gw_key.clone(), tid, MockMode::NormalMcp, 0);
+                            spawn_normal_respond(
+                                gw_port,
+                                gw_key.clone(),
+                                tid,
+                                MockMode::NormalMcp,
+                                0,
+                            );
                         }
                         json!({})
                     }
@@ -2180,21 +2625,52 @@ async fn conv_pool_reuses_existing_slot_with_prior_replies_and_hidden_ui_mode() 
 
     let report = cli_json(
         &run_cli_with_pool(
-            delegate_args(gw.port, http_port, &["--prompt", "Reuse existing idle pool slot", "--mention", "gemlatch", "--ui-mode", "task", "--timeout-sec", "15", "--format", "json"]),
+            delegate_args(
+                gw.port,
+                http_port,
+                &[
+                    "--prompt",
+                    "Reuse existing idle pool slot",
+                    "--mention",
+                    "gemlatch",
+                    "--ui-mode",
+                    "task",
+                    "--timeout-sec",
+                    "15",
+                    "--format",
+                    "json",
+                ],
+            ),
             pool_dir.path(),
         )
         .await,
         0,
     );
     assert_eq!(report["status"], "completed");
-    assert_eq!(*new_tab_calls.lock().unwrap(), 0, "must reuse existing pool slot without calling /json/new");
+    assert_eq!(
+        *new_tab_calls.lock().unwrap(),
+        0,
+        "must reuse existing pool slot without calling /json/new"
+    );
     {
         let texts = inserted_texts.lock().unwrap();
-        assert!(!texts.iter().any(|s| s == "@"), "pool slot reuse must skip @mention: {texts:?}");
-        assert!(texts.iter().any(|s| s.contains("NEW TASK (ignore prior messages):")), "reused pool slot trigger must include NEW TASK prefix: {texts:?}");
+        assert!(
+            !texts.iter().any(|s| s == "@"),
+            "pool slot reuse must skip @mention: {texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|s| s.contains("NEW TASK (ignore prior messages):")),
+            "reused pool slot trigger must include NEW TASK prefix: {texts:?}"
+        );
     }
     let state = pool.snapshot_and_reap().unwrap();
-    let slot = state.slots.iter().find(|s| s.target_id == "TAB_POOL_REUSE").expect("reused slot must remain in conv_pool.json");
+    let slot = state
+        .slots
+        .iter()
+        .find(|s| s.target_id == "TAB_POOL_REUSE")
+        .expect("reused slot must remain in conv_pool.json");
     assert_eq!(slot.status, SlotStatus::Idle);
     assert!(slot.busy_pid.is_none());
 }
@@ -2211,7 +2687,12 @@ async fn isolated_delegate_reuses_conv_pool_key_by_origin_workspace() {
     let new_tab_calls = Arc::new(Mutex::new(0usize));
     let inserted_texts = Arc::new(Mutex::new(Vec::<String>::new()));
     let (tabs_http, nt_http, tabs_ws, ins_ws, gw_port, gw_key) = (
-        tabs.clone(), new_tab_calls.clone(), tabs.clone(), inserted_texts.clone(), gw.port, gw.key.clone(),
+        tabs.clone(),
+        new_tab_calls.clone(),
+        tabs.clone(),
+        inserted_texts.clone(),
+        gw.port,
+        gw.key.clone(),
     );
     let http_port = spawn_cdp_mock(
         move |req_line, ws_port| {
@@ -2220,10 +2701,18 @@ async fn isolated_delegate_reuses_conv_pool_key_by_origin_workspace() {
                 *calls += 1;
                 let tab_id = format!("TAB_ISO_{}", *calls);
                 let url = "https://gemini.google.com/app".to_owned();
-                tabs_http.lock().unwrap().push((tab_id.clone(), url.clone()));
+                tabs_http
+                    .lock()
+                    .unwrap()
+                    .push((tab_id.clone(), url.clone()));
                 cdp_tab(&tab_id, "Gemini", &url, ws_port).to_string()
             } else {
-                let list: Vec<Value> = tabs_http.lock().unwrap().iter().map(|(id, u)| cdp_tab(id, "Gemini", u, ws_port)).collect();
+                let list: Vec<Value> = tabs_http
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|(id, u)| cdp_tab(id, "Gemini", u, ws_port))
+                    .collect();
                 json!(list).to_string()
             };
             ("application/json", body)
@@ -2238,17 +2727,34 @@ async fn isolated_delegate_reuses_conv_pool_key_by_origin_workspace() {
                         ins_ws.lock().unwrap().push(s.clone());
                         if let Some(tid) = extract_task_id(&s) {
                             reply_count += 1;
-                            if let Some(entry) = tabs_ws.lock().unwrap().iter_mut().find(|(id, _)| id == &target_id) {
+                            if let Some(entry) = tabs_ws
+                                .lock()
+                                .unwrap()
+                                .iter_mut()
+                                .find(|(id, _)| id == &target_id)
+                            {
                                 entry.1 = format!("https://gemini.google.com/app/conv_{target_id}");
                             }
-                            spawn_normal_respond(gw_port, gw_key.clone(), tid, MockMode::NormalMcp, 0);
+                            spawn_normal_respond(
+                                gw_port,
+                                gw_key.clone(),
+                                tid,
+                                MockMode::NormalMcp,
+                                0,
+                            );
                         }
                         json!({})
                     }
                     "Runtime.evaluate" => {
                         let expr = req["params"]["expression"].as_str().unwrap_or("");
                         let val = if expr.contains("__gemlatch.probe(") {
-                            let cur_url = tabs_ws.lock().unwrap().iter().find(|(id, _)| id == &target_id).map(|(_, u)| u.clone()).unwrap_or_else(|| "https://gemini.google.com/app".into());
+                            let cur_url = tabs_ws
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .find(|(id, _)| id == &target_id)
+                                .map(|(_, u)| u.clone())
+                                .unwrap_or_else(|| "https://gemini.google.com/app".into());
                             let mut p = base_probe(&cur_url);
                             p["reply_count"] = json!(reply_count);
                             p["ui_mode"] = json!("task");
@@ -2272,7 +2778,21 @@ async fn isolated_delegate_reuses_conv_pool_key_by_origin_workspace() {
     // 1st isolated dispatch creates and releases a slot in GEMLATCH_POOL_DIR.
     let rep1 = cli_json(
         &run_cli_with_pool(
-            delegate_args(gw.port, http_port, &["--prompt", "First isolated pooled task", "--isolate", "--mention", "gemlatch", "--timeout-sec", "20", "--format", "json"]),
+            delegate_args(
+                gw.port,
+                http_port,
+                &[
+                    "--prompt",
+                    "First isolated pooled task",
+                    "--isolate",
+                    "--mention",
+                    "gemlatch",
+                    "--timeout-sec",
+                    "20",
+                    "--format",
+                    "json",
+                ],
+            ),
             pool_dir.path(),
         )
         .await,
@@ -2284,7 +2804,21 @@ async fn isolated_delegate_reuses_conv_pool_key_by_origin_workspace() {
     // 2nd isolated dispatch on the same clean git repo should hit the origin workspace pool slot.
     let rep2 = cli_json(
         &run_cli_with_pool(
-            delegate_args(gw.port, http_port, &["--prompt", "Second isolated pooled task", "--isolate", "--mention", "gemlatch", "--timeout-sec", "20", "--format", "json"]),
+            delegate_args(
+                gw.port,
+                http_port,
+                &[
+                    "--prompt",
+                    "Second isolated pooled task",
+                    "--isolate",
+                    "--mention",
+                    "gemlatch",
+                    "--timeout-sec",
+                    "20",
+                    "--format",
+                    "json",
+                ],
+            ),
             pool_dir.path(),
         )
         .await,
@@ -2293,16 +2827,27 @@ async fn isolated_delegate_reuses_conv_pool_key_by_origin_workspace() {
     assert_eq!(rep2["status"], "completed");
 
     let origin_key = canonical_ws_key(&root);
-    let state = ConvPool::open_in(pool_dir.path().to_path_buf()).snapshot_and_reap().unwrap();
+    let state = ConvPool::open_in(pool_dir.path().to_path_buf())
+        .snapshot_and_reap()
+        .unwrap();
     assert!(
-        state.slots.iter().any(|s| s.workspace_root == origin_key && s.status == SlotStatus::Idle),
+        state
+            .slots
+            .iter()
+            .any(|s| s.workspace_root == origin_key && s.status == SlotStatus::Idle),
         "conv_pool.json must key isolated slot by origin workspace {origin_key}, got: {:?}",
         state.slots
     );
-    assert_eq!(*new_tab_calls.lock().unwrap(), 1, "second isolated delegate must reuse first slot without opening a second tab");
+    assert_eq!(
+        *new_tab_calls.lock().unwrap(),
+        1,
+        "second isolated delegate must reuse first slot without opening a second tab"
+    );
     let second_texts = inserted_texts.lock().unwrap();
     assert!(
-        second_texts.iter().any(|s| s.contains("NEW TASK (ignore prior messages):")),
+        second_texts
+            .iter()
+            .any(|s| s.contains("NEW TASK (ignore prior messages):")),
         "second isolated delegate must reuse pooled slot with NEW TASK prefix: {second_texts:?}"
     );
 }
@@ -2394,8 +2939,16 @@ async fn managed_isolated_mode_fails_over_on_silent_rollback_and_rate_limit() {
     }
 
     for (fault, prompt, timeout) in [
-        (FirstModelFault::RateLimited, "Isolated failover on rate limit", "25"),
-        (FirstModelFault::SilentRollback, "Isolated failover on silent rollback", "30"),
+        (
+            FirstModelFault::RateLimited,
+            "Isolated failover on rate limit",
+            "25",
+        ),
+        (
+            FirstModelFault::SilentRollback,
+            "Isolated failover on silent rollback",
+            "30",
+        ),
     ] {
         let gw = GatewayGuard::spawn(true).await;
         let _repo = clean_isolated_repo(&gw);
@@ -2403,7 +2956,21 @@ async fn managed_isolated_mode_fails_over_on_silent_rollback_and_rate_limit() {
         let cdp = spawn_failover_chrome(gw.port, gw.key.clone(), fault).await;
         let rep = cli_json(
             &run_cli_with_pool(
-                delegate_args(gw.port, cdp, &["--prompt", prompt, "--isolate", "--web-model", "Neon,Hydrogen", "--timeout-sec", timeout, "--format", "json"]),
+                delegate_args(
+                    gw.port,
+                    cdp,
+                    &[
+                        "--prompt",
+                        prompt,
+                        "--isolate",
+                        "--web-model",
+                        "Neon,Hydrogen",
+                        "--timeout-sec",
+                        timeout,
+                        "--format",
+                        "json",
+                    ],
+                ),
                 pool_dir.path(),
             )
             .await,
@@ -2423,21 +2990,44 @@ async fn auto_approve_clicks_inline_remy_confirmation_card_inside_model_response
     let approval_eval_calls = Arc::new(Mutex::new(0usize));
 
     let (allow_ws, label_ws, eval_ws, gw_port, gw_key) = (
-        allow_clicked.clone(), clicked_label.clone(), approval_eval_calls.clone(), gw.port, gw.key.clone(),
+        allow_clicked.clone(),
+        clicked_label.clone(),
+        approval_eval_calls.clone(),
+        gw.port,
+        gw.key.clone(),
     );
     let http_port = spawn_cdp_mock(
         |req_line, ws_port| {
-            let tab = cdp_tab("TAB_REMY_APPROVE", "Gemini", "https://gemini.google.com/app", ws_port);
-            ("application/json", if req_line.contains("/json/new") { tab.to_string() } else { json!([tab]).to_string() })
+            let tab = cdp_tab(
+                "TAB_REMY_APPROVE",
+                "Gemini",
+                "https://gemini.google.com/app",
+                ws_port,
+            );
+            (
+                "application/json",
+                if req_line.contains("/json/new") {
+                    tab.to_string()
+                } else {
+                    json!([tab]).to_string()
+                },
+            )
         },
         move |_| {
-            let (allow_ws, label_ws, eval_ws, gw_key) = (allow_ws.clone(), label_ws.clone(), eval_ws.clone(), gw_key.clone());
+            let (allow_ws, label_ws, eval_ws, gw_key) = (
+                allow_ws.clone(),
+                label_ws.clone(),
+                eval_ws.clone(),
+                gw_key.clone(),
+            );
             let (mut send_clicked, mut post_send_probes) = (false, 0usize);
             let mut pending_task_id: Option<String> = None;
             move |req| {
                 let result = match req["method"].as_str().unwrap_or("") {
                     "Input.insertText" => {
-                        if let Some(tid) = extract_task_id(req["params"]["text"].as_str().unwrap_or("")) {
+                        if let Some(tid) =
+                            extract_task_id(req["params"]["text"].as_str().unwrap_or(""))
+                        {
                             pending_task_id = Some(tid);
                         }
                         json!({})
@@ -2453,13 +3043,21 @@ async fn auto_approve_clicks_inline_remy_confirmation_card_inside_model_response
                         let is_approval_click = expr.contains("__gemlatch.clickApproval()");
                         let val = if expr.contains("__gemlatch.probe(") {
                             let approved = *allow_ws.lock().unwrap();
-                            let url = if send_clicked { "https://gemini.google.com/app/remycard123" } else { "https://gemini.google.com/app" };
+                            let url = if send_clicked {
+                                "https://gemini.google.com/app/remycard123"
+                            } else {
+                                "https://gemini.google.com/app"
+                            };
                             let mut p = base_probe(url);
                             p["approval_card_visible"] = json!(post_send_probes > 1 && !approved);
                             p["reply_count"] = json!(usize::from(send_clicked));
                             p["last_reply_len"] = json!(if send_clicked { 28 } else { 0 });
                             p["last_reply_fingerprint"] = json!(777);
-                            p["last_reply_preview"] = json!(if send_clicked { "Waiting for tool approval." } else { "" });
+                            p["last_reply_preview"] = json!(if send_clicked {
+                                "Waiting for tool approval."
+                            } else {
+                                ""
+                            });
                             p["ui_mode"] = json!("task");
                             p["web_model"] = json!("Hydrogen");
                             p
@@ -2470,7 +3068,13 @@ async fn auto_approve_clicks_inline_remy_confirmation_card_inside_model_response
                                 *allow_ws.lock().unwrap() = true;
                                 *label_ws.lock().unwrap() = label;
                                 if let Some(tid) = pending_task_id.take() {
-                                    spawn_normal_respond(gw_port, gw_key.clone(), tid, MockMode::NormalMcp, 0);
+                                    spawn_normal_respond(
+                                        gw_port,
+                                        gw_key.clone(),
+                                        tid,
+                                        MockMode::NormalMcp,
+                                        0,
+                                    );
                                 }
                             }
                             json!(clicked)
@@ -2491,18 +3095,37 @@ async fn auto_approve_clicks_inline_remy_confirmation_card_inside_model_response
 
     let report = cli_json(
         &run_cli_with_pool(
-            delegate_args(gw.port, http_port, &["--prompt", "Auto-approve inline remy confirmation card", "--auto-approve-safe-tools", "--timeout-sec", "20", "--format", "json"]),
+            delegate_args(
+                gw.port,
+                http_port,
+                &[
+                    "--prompt",
+                    "Auto-approve inline remy confirmation card",
+                    "--auto-approve-safe-tools",
+                    "--timeout-sec",
+                    "20",
+                    "--format",
+                    "json",
+                ],
+            ),
             pool_dir.path(),
         )
         .await,
         0,
     );
-    assert!(*approval_eval_calls.lock().unwrap() >= 1, "expected click_safe_approval_button to be evaluated");
+    assert!(
+        *approval_eval_calls.lock().unwrap() >= 1,
+        "expected click_safe_approval_button to be evaluated"
+    );
     assert_eq!(report["status"], "completed");
-    assert!(*allow_clicked.lock().unwrap(), "must automatically click Allow inside model-response > remy-confirmation-card-v2");
+    assert!(
+        *allow_clicked.lock().unwrap(),
+        "must automatically click Allow inside model-response > remy-confirmation-card-v2"
+    );
     let label = clicked_label.lock().unwrap().clone().unwrap_or_default();
     assert!(
-        label.to_ascii_lowercase().contains("allow") && !label.to_ascii_lowercase().contains("don't"),
+        label.to_ascii_lowercase().contains("allow")
+            && !label.to_ascii_lowercase().contains("don't"),
         "expected Allow button click, got: {label:?}"
     );
 }
@@ -2517,14 +3140,28 @@ async fn reused_pool_slot_zero_mcp_failure_evicts_slot_and_redispatches_fresh() 
     let stale_url = "https://gemini.google.com/app/staleslot777";
     let fresh_url = "https://gemini.google.com/app/freshredispatch888";
     let pool = ConvPool::open_in(pool_dir.path().to_path_buf());
-    pool.mark_busy("TAB_STALE_SLOT", stale_url, Some(&ws_root), Some("gemlatch"), None, Some("Hydrogen"), None).unwrap();
-    pool.release_slot("TAB_STALE_SLOT", stale_url, true, None).unwrap();
+    pool.mark_busy(
+        "TAB_STALE_SLOT",
+        stale_url,
+        Some(&ws_root),
+        Some("gemlatch"),
+        None,
+        Some("Hydrogen"),
+        None,
+    )
+    .unwrap();
+    pool.release_slot("TAB_STALE_SLOT", stale_url, true, None)
+        .unwrap();
 
     let new_tab_calls = Arc::new(Mutex::new(0usize));
     let stale_texts = Arc::new(Mutex::new(Vec::<String>::new()));
     let fresh_texts = Arc::new(Mutex::new(Vec::<String>::new()));
     let (nt_http, stale_ws, fresh_ws, gw_port, gw_key) = (
-        new_tab_calls.clone(), stale_texts.clone(), fresh_texts.clone(), gw.port, gw.key.clone(),
+        new_tab_calls.clone(),
+        stale_texts.clone(),
+        fresh_texts.clone(),
+        gw.port,
+        gw.key.clone(),
     );
     let http_port = spawn_cdp_mock(
         move |req_line, ws_port| {
@@ -2603,17 +3240,42 @@ async fn reused_pool_slot_zero_mcp_failure_evicts_slot_and_redispatches_fresh() 
 
     let report = cli_json(
         &run_cli_with_pool(
-            delegate_args(gw.port, http_port, &["--prompt", "Evict stale pool slot on zero-MCP failure and redispatch fresh", "--mention", "gemlatch", "--no-nudge", "--allow-text-sentinel", "--timeout-sec", "25", "--format", "json"]),
+            delegate_args(
+                gw.port,
+                http_port,
+                &[
+                    "--prompt",
+                    "Evict stale pool slot on zero-MCP failure and redispatch fresh",
+                    "--mention",
+                    "gemlatch",
+                    "--no-nudge",
+                    "--allow-text-sentinel",
+                    "--timeout-sec",
+                    "25",
+                    "--format",
+                    "json",
+                ],
+            ),
             pool_dir.path(),
         )
         .await,
         0,
     );
     assert_eq!(report["status"], "completed");
-    assert!(report["mcp_tool_calls"].as_u64().unwrap_or(0) >= 1, "redispatched fresh tab must complete via MCP: {report}");
-    assert!(*new_tab_calls.lock().unwrap() >= 1, "must open a fresh tab after evicting broken reused pool slot");
     assert!(
-        stale_texts.lock().unwrap().iter().any(|s| s.contains("NEW TASK (ignore prior messages):")),
+        report["mcp_tool_calls"].as_u64().unwrap_or(0) >= 1,
+        "redispatched fresh tab must complete via MCP: {report}"
+    );
+    assert!(
+        *new_tab_calls.lock().unwrap() >= 1,
+        "must open a fresh tab after evicting broken reused pool slot"
+    );
+    assert!(
+        stale_texts
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s.contains("NEW TASK (ignore prior messages):")),
         "first attempt should have tried reusing the pre-seeded pool slot"
     );
     assert!(
@@ -2623,12 +3285,18 @@ async fn reused_pool_slot_zero_mcp_failure_evicts_slot_and_redispatches_fresh() 
     );
     let state = pool.snapshot_and_reap().unwrap();
     assert!(
-        !state.slots.iter().any(|s| s.target_id == "TAB_STALE_SLOT" || s.chat_url == stale_url),
+        !state
+            .slots
+            .iter()
+            .any(|s| s.target_id == "TAB_STALE_SLOT" || s.chat_url == stale_url),
         "broken reused slot must be evicted from conv_pool.json: {:?}",
         state.slots
     );
     assert!(
-        state.slots.iter().any(|s| s.target_id == "TAB_FRESH_REDISPATCH" && s.status == SlotStatus::Idle),
+        state
+            .slots
+            .iter()
+            .any(|s| s.target_id == "TAB_FRESH_REDISPATCH" && s.status == SlotStatus::Idle),
         "fresh redispatched tab should become the new idle slot: {:?}",
         state.slots
     );

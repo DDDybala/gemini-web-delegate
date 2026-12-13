@@ -2,54 +2,111 @@ use globset::GlobBuilder;
 
 #[derive(Debug, thiserror::Error)]
 #[error("invalid write fence pattern {pattern:?}: {source}")]
-pub struct WriteFenceError { pub pattern: String, #[source] pub source: Box<dyn std::error::Error + Send + Sync> }
+pub struct WriteFenceError {
+    pub pattern: String,
+    #[source]
+    pub source: Box<dyn std::error::Error + Send + Sync>,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Violation {
-    #[error("path is forbidden by the write fence pattern {pattern:?}")] Forbidden { pattern: String },
-    #[error("path is outside the allowed write scope; allowed_write_globs: [{}]", allowed.join(", "))] NotAllowed { allowed: Vec<String> },
+    #[error("path is forbidden by the write fence pattern {pattern:?}")]
+    Forbidden { pattern: String },
+    #[error("path is outside the allowed write scope; allowed_write_globs: [{}]", allowed.join(", "))]
+    NotAllowed { allowed: Vec<String> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind { Allow, Forbid }
+enum Kind {
+    Allow,
+    Forbid,
+}
 
 #[derive(Clone, Debug)]
-struct Pattern { kind: Kind, raw: String, matcher: globset::GlobMatcher }
+struct Pattern {
+    kind: Kind,
+    raw: String,
+    matcher: globset::GlobMatcher,
+}
 
 #[derive(Clone, Debug, Default)]
-pub struct WriteFence { patterns: Vec<Pattern> }
+pub struct WriteFence {
+    patterns: Vec<Pattern>,
+}
 
 impl WriteFence {
-    pub fn new(allowed: impl IntoIterator<Item = String>, forbidden: impl IntoIterator<Item = String>) -> Result<Self, WriteFenceError> {
+    pub fn new(
+        allowed: impl IntoIterator<Item = String>,
+        forbidden: impl IntoIterator<Item = String>,
+    ) -> Result<Self, WriteFenceError> {
         let mut patterns = Vec::new();
-        for (kind, raw) in allowed.into_iter().map(|r| (Kind::Allow, r)).chain(forbidden.into_iter().map(|r| (Kind::Forbid, r))) {
-            if raw.trim().is_empty() { return Err(WriteFenceError { pattern: raw, source: std::io::Error::other("empty glob").into() }); }
-            let matcher = GlobBuilder::new(&raw).literal_separator(true).case_insensitive(cfg!(any(windows, target_os = "macos"))).backslash_escape(true)
-                .build().map_err(|s| WriteFenceError { pattern: raw.clone(), source: Box::new(s) })?.compile_matcher();
+        for (kind, raw) in allowed
+            .into_iter()
+            .map(|r| (Kind::Allow, r))
+            .chain(forbidden.into_iter().map(|r| (Kind::Forbid, r)))
+        {
+            if raw.trim().is_empty() {
+                return Err(WriteFenceError {
+                    pattern: raw,
+                    source: std::io::Error::other("empty glob").into(),
+                });
+            }
+            let matcher = GlobBuilder::new(&raw)
+                .literal_separator(true)
+                .case_insensitive(cfg!(any(windows, target_os = "macos")))
+                .backslash_escape(true)
+                .build()
+                .map_err(|s| WriteFenceError {
+                    pattern: raw.clone(),
+                    source: Box::new(s),
+                })?
+                .compile_matcher();
             patterns.push(Pattern { kind, raw, matcher });
         }
         Ok(Self { patterns })
     }
-    pub fn is_empty(&self) -> bool { self.patterns.is_empty() }
+    pub fn is_empty(&self) -> bool {
+        self.patterns.is_empty()
+    }
 
     pub fn check_layers(relative: &str, layers: &[&WriteFence]) -> Result<(), Violation> {
         let mut allowed = Vec::new();
         for layer in layers {
             for p in &layer.patterns {
-                if p.kind == Kind::Forbid && p.matcher.is_match(relative) { return Err(Violation::Forbidden { pattern: p.raw.clone() }); }
+                if p.kind == Kind::Forbid && p.matcher.is_match(relative) {
+                    return Err(Violation::Forbidden {
+                        pattern: p.raw.clone(),
+                    });
+                }
             }
-            let layer_allowed: Vec<String> = layer.patterns.iter().filter(|p| p.kind == Kind::Allow).map(|p| p.raw.clone()).collect();
-            if !layer_allowed.is_empty() && !layer.patterns.iter().any(|p| p.kind == Kind::Allow && p.matcher.is_match(relative)) {
+            let layer_allowed: Vec<String> = layer
+                .patterns
+                .iter()
+                .filter(|p| p.kind == Kind::Allow)
+                .map(|p| p.raw.clone())
+                .collect();
+            if !layer_allowed.is_empty()
+                && !layer
+                    .patterns
+                    .iter()
+                    .any(|p| p.kind == Kind::Allow && p.matcher.is_match(relative))
+            {
                 allowed.extend(layer_allowed);
             }
         }
-        if allowed.is_empty() { Ok(()) } else { Err(Violation::NotAllowed { allowed }) }
+        if allowed.is_empty() {
+            Ok(())
+        } else {
+            Err(Violation::NotAllowed { allowed })
+        }
     }
 }
 
 pub fn normalize_relative(path: &std::path::Path) -> String {
     let mut text = path.to_string_lossy().replace('\\', "/");
-    while let Some(s) = text.strip_prefix("./") { text = s.to_owned(); }
+    while let Some(s) = text.strip_prefix("./") {
+        text = s.to_owned();
+    }
     text
 }
 

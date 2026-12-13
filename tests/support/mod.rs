@@ -384,10 +384,8 @@ pub fn cli_json(output: &Output, code: i32) -> Value {
 pub async fn run_cli(args: Vec<String>) -> Output {
     static POOL_SEQ: AtomicUsize = AtomicUsize::new(1);
     let seq = POOL_SEQ.fetch_add(1, Ordering::Relaxed);
-    let pool_dir = std::env::temp_dir().join(format!(
-        "gemlatch-e2e-pool-{}-{seq}",
-        std::process::id()
-    ));
+    let pool_dir =
+        std::env::temp_dir().join(format!("gemlatch-e2e-pool-{}-{seq}", std::process::id()));
     run_cli_with_pool(args, &pool_dir).await
 }
 

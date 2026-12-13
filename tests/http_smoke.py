@@ -259,7 +259,7 @@ def _run(args):
             }, version)
             assert result["protocolVersion"] == version, result
             instructions = result.get("instructions", "")
-            assert instructions.startswith("This MCP server provides path-checked tools")
+            assert instructions.startswith("Path-checked workspace MCP"), instructions
             assert "verify='cargo_check'" in instructions and "rollback_last" in instructions
             log(f"initialize requested={version} -> 200 negotiated={result['protocolVersion']}; instructions present ({len(instructions)} chars)")
         log("initialize.instructions = " + instructions)

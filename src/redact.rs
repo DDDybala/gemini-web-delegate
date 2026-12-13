@@ -1,7 +1,12 @@
-use std::{borrow::Cow, collections::HashMap, path::{Path, PathBuf}, sync::{Arc, LazyLock}};
+use crate::sandbox::{is_sensitive_filename, strip_verbatim_prefix};
 use regex::{Captures, Regex, RegexSet};
 use serde::Deserialize;
-use crate::sandbox::{is_sensitive_filename, strip_verbatim_prefix};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock},
+};
 
 pub const PLACEHOLDER_PREFIX: &str = "[REDACTED";
 const PRIVATE_KEY_PLACEHOLDER: &str = "[REDACTED:PRIVATE_KEY]";
@@ -10,208 +15,633 @@ const LITERAL_PLACEHOLDER: &str = "[REDACTED:LITERAL]";
 const SOURCE_LITERAL_MIN_LEN: usize = 16;
 const EXACT_SECRET_MIN_LEN: usize = 16;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum TextKind { Source, Config, Output }
-#[derive(Clone, Debug, Deserialize, serde::Serialize)] #[serde(default, deny_unknown_fields)]
-pub struct RedactionConfig { pub enabled: bool, pub block_sensitive_files: bool, pub extra_patterns: Vec<String>, pub allow_paths: Vec<PathBuf> }
-impl Default for RedactionConfig { fn default() -> Self { Self { enabled: true, block_sensitive_files: true, extra_patterns: Vec::new(), allow_paths: Vec::new() } } }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextKind {
+    Source,
+    Config,
+    Output,
+}
+#[derive(Clone, Debug, Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RedactionConfig {
+    pub enabled: bool,
+    pub block_sensitive_files: bool,
+    pub extra_patterns: Vec<String>,
+    pub allow_paths: Vec<PathBuf>,
+}
+impl Default for RedactionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            block_sensitive_files: true,
+            extra_patterns: Vec::new(),
+            allow_paths: Vec::new(),
+        }
+    }
+}
 
-#[derive(Debug, thiserror::Error)] #[error("invalid redaction.extra_patterns[{index}]: {source}")]
-pub struct RedactionError { pub index: usize, #[source] pub source: regex::Error }
+#[derive(Debug, thiserror::Error)]
+#[error("invalid redaction.extra_patterns[{index}]: {source}")]
+pub struct RedactionError {
+    pub index: usize,
+    #[source]
+    pub source: regex::Error,
+}
 
-#[derive(Debug)] struct Rule { regex: Regex, replacement: &'static str, keep_values: &'static [&'static str] }
-const NON_SECRET: &[&str] = &["null", "Null", "NULL", "None", "nil", "true", "false", "True", "False", "~"];
+#[derive(Debug)]
+struct Rule {
+    regex: Regex,
+    replacement: &'static str,
+    keep_values: &'static [&'static str],
+}
+const NON_SECRET: &[&str] = &[
+    "null", "Null", "NULL", "None", "nil", "true", "false", "True", "False", "~",
+];
 const KEY_NAME: &str = r"(?:[A-Za-z_][A-Za-z0-9_\-]*)?(?:(?:api|access|secret|private|signing|encryption|master|client)[_\-]?key|secret|token|password|passwd|credentials?)";
 const VAL_CH: &str = r#"[^\s;{}\[\]&*|>!'"\x60$~]"#;
 
-struct Rules { high_set: RegexSet, high: Vec<Rule>, kv_config: Vec<Rule>, kv_literal: Vec<Rule>, kv_env: Vec<Rule>, kv_config_space: Vec<Rule> }
-fn rule(p: impl AsRef<str>, replacement: &'static str, keep_values: &'static [&'static str]) -> Rule { Rule { regex: Regex::new(p.as_ref()).expect("static rule"), replacement, keep_values } }
+struct Rules {
+    high_set: RegexSet,
+    high: Vec<Rule>,
+    kv_config: Vec<Rule>,
+    kv_literal: Vec<Rule>,
+    kv_env: Vec<Rule>,
+    kv_config_space: Vec<Rule>,
+}
+fn rule(
+    p: impl AsRef<str>,
+    replacement: &'static str,
+    keep_values: &'static [&'static str],
+) -> Rule {
+    Rule {
+        regex: Regex::new(p.as_ref()).expect("static rule"),
+        replacement,
+        keep_values,
+    }
+}
 
 static RULES: LazyLock<Rules> = LazyLock::new(|| {
-    let lit = |q: char, rep: &'static str| rule(format!(r#"(?i)(\b{KEY_NAME}"?[ \t]*(?::[^=\n"{q}']*=[^=\n"{q}']*|:=|=|:)[ \t]*){q}([^"\n{q}]{{{SOURCE_LITERAL_MIN_LEN},}}){q}"#), rep, NON_SECRET);
+    let lit = |q: char, rep: &'static str| {
+        rule(
+            format!(
+                r#"(?i)(\b{KEY_NAME}"?[ \t]*(?::[^=\n"{q}']*=[^=\n"{q}']*|:=|=|:)[ \t]*){q}([^"\n{q}]{{{SOURCE_LITERAL_MIN_LEN},}}){q}"#
+            ),
+            rep,
+            NON_SECRET,
+        )
+    };
     let high = vec![
-        rule(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", "[REDACTED:AWS_ACCESS_KEY_ID]", &[]),
-        rule(r"\bgh[pousr]_[A-Za-z0-9]{36,251}\b", "[REDACTED:GITHUB_TOKEN]", &[]),
-        rule(r"\bgithub_pat_[A-Za-z0-9_]{82}", "[REDACTED:GITHUB_TOKEN]", &[]),
-        rule(r"\bsk-(?:ant-[A-Za-z0-9_\-]{0,32})?[A-Za-z0-9_\-]{20,}\b", "[REDACTED:API_KEY]", &[]),
-        rule(r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}\b", "[REDACTED:STRIPE_KEY]", &[]),
-        rule(r"\bAIza[0-9A-Za-z_\-]{35}\b", "[REDACTED:GOOGLE_API_KEY]", &[]),
-        rule(r"\bxox[abprs]-[A-Za-z0-9\-]{10,}\b", "[REDACTED:SLACK_TOKEN]", &[]),
-        rule(r#"(?i)(\bauthorization["']?[ \t]*[:=][ \t]*["']?[ \t]*(?:bearer|basic)[ \t]+)[A-Za-z0-9._~+/=\-]{8,}"#, "${1}[REDACTED:AUTH]", &[]),
-        rule(r#"(?i)\b([a-z][a-z0-9+.\-]+://)[^\s/:@"'{}<>\[\]\\|]+:[^\s/:@"'{}<>\[\]\\|]+@"#, "${1}[REDACTED]:[REDACTED]@", &[]),
+        rule(
+            r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
+            "[REDACTED:AWS_ACCESS_KEY_ID]",
+            &[],
+        ),
+        rule(
+            r"\bgh[pousr]_[A-Za-z0-9]{36,251}\b",
+            "[REDACTED:GITHUB_TOKEN]",
+            &[],
+        ),
+        rule(
+            r"\bgithub_pat_[A-Za-z0-9_]{82}",
+            "[REDACTED:GITHUB_TOKEN]",
+            &[],
+        ),
+        rule(
+            r"\bsk-(?:ant-[A-Za-z0-9_\-]{0,32})?[A-Za-z0-9_\-]{20,}\b",
+            "[REDACTED:API_KEY]",
+            &[],
+        ),
+        rule(
+            r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}\b",
+            "[REDACTED:STRIPE_KEY]",
+            &[],
+        ),
+        rule(
+            r"\bAIza[0-9A-Za-z_\-]{35}\b",
+            "[REDACTED:GOOGLE_API_KEY]",
+            &[],
+        ),
+        rule(
+            r"\bxox[abprs]-[A-Za-z0-9\-]{10,}\b",
+            "[REDACTED:SLACK_TOKEN]",
+            &[],
+        ),
+        rule(
+            r#"(?i)(\bauthorization["']?[ \t]*[:=][ \t]*["']?[ \t]*(?:bearer|basic)[ \t]+)[A-Za-z0-9._~+/=\-]{8,}"#,
+            "${1}[REDACTED:AUTH]",
+            &[],
+        ),
+        rule(
+            r#"(?i)\b([a-z][a-z0-9+.\-]+://)[^\s/:@"'{}<>\[\]\\|]+:[^\s/:@"'{}<>\[\]\\|]+@"#,
+            "${1}[REDACTED]:[REDACTED]@",
+            &[],
+        ),
     ];
     Rules {
-        high_set: RegexSet::new(high.iter().map(|r| r.regex.as_str())).expect("high RegexSet"), high,
-        kv_config: vec![rule(format!(r#"(?i)(\b{KEY_NAME}"?[ \t]*[:=][ \t]*)("[^"\n]+"|'[^'\n]+'|{VAL_CH}+)"#), "${1}[REDACTED]", NON_SECRET)],
-        kv_literal: vec![lit('"', "${1}\"[REDACTED]\""), lit('\'', "${1}'[REDACTED]'")],
-        kv_env: vec![rule(format!(r#"(?im)^(?:export[ \t]+)?(\b{KEY_NAME}"?[ \t]*[:=][ \t]*)("[^"\n]+"|'[^'\n]+'|{VAL_CH}{{4,}})"#), "${1}[REDACTED]", NON_SECRET)],
-        kv_config_space: vec![rule(format!(r#"(?i)(\b{KEY_NAME}"?[ \t]+)({VAL_CH}{{3,}})"#), "${1}[REDACTED]", NON_SECRET)],
+        high_set: RegexSet::new(high.iter().map(|r| r.regex.as_str())).expect("high RegexSet"),
+        high,
+        kv_config: vec![rule(
+            format!(r#"(?i)(\b{KEY_NAME}"?[ \t]*[:=][ \t]*)("[^"\n]+"|'[^'\n]+'|{VAL_CH}+)"#),
+            "${1}[REDACTED]",
+            NON_SECRET,
+        )],
+        kv_literal: vec![
+            lit('"', "${1}\"[REDACTED]\""),
+            lit('\'', "${1}'[REDACTED]'"),
+        ],
+        kv_env: vec![rule(
+            format!(
+                r#"(?im)^(?:export[ \t]+)?(\b{KEY_NAME}"?[ \t]*[:=][ \t]*)("[^"\n]+"|'[^'\n]+'|{VAL_CH}{{4,}})"#
+            ),
+            "${1}[REDACTED]",
+            NON_SECRET,
+        )],
+        kv_config_space: vec![rule(
+            format!(r#"(?i)(\b{KEY_NAME}"?[ \t]+)({VAL_CH}{{3,}})"#),
+            "${1}[REDACTED]",
+            NON_SECRET,
+        )],
     }
 });
-static PEM_BEGIN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----").expect("PEM"));
-static PEM_END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-----END [A-Z0-9 ]*PRIVATE KEY-----").expect("PEM"));
+static PEM_BEGIN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----").expect("PEM"));
+static PEM_END: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"-----END [A-Z0-9 ]*PRIVATE KEY-----").expect("PEM"));
 
 #[derive(Clone)]
-pub struct Redactor { enabled: bool, block_sensitive_files: bool, extra: Arc<Vec<Rule>>, exact: Arc<Vec<String>>, allow_paths: Arc<Vec<PathBuf>> }
-impl std::fmt::Debug for Redactor { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("Redactor").field("enabled", &self.enabled).field("block_sensitive_files", &self.block_sensitive_files).finish_non_exhaustive() } }
-impl Default for Redactor { fn default() -> Self { Self::new(&RedactionConfig::default(), None).expect("default redaction config") } }
+pub struct Redactor {
+    enabled: bool,
+    block_sensitive_files: bool,
+    extra: Arc<Vec<Rule>>,
+    exact: Arc<Vec<String>>,
+    allow_paths: Arc<Vec<PathBuf>>,
+}
+impl std::fmt::Debug for Redactor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Redactor")
+            .field("enabled", &self.enabled)
+            .field("block_sensitive_files", &self.block_sensitive_files)
+            .finish_non_exhaustive()
+    }
+}
+impl Default for Redactor {
+    fn default() -> Self {
+        Self::new(&RedactionConfig::default(), None).expect("default redaction config")
+    }
+}
 
 impl Redactor {
-    pub fn disabled() -> Self { Self { enabled: false, block_sensitive_files: false, extra: Arc::default(), exact: Arc::default(), allow_paths: Arc::default() } }
-    pub fn new(cfg: &RedactionConfig, base_dir: Option<&Path>) -> Result<Self, RedactionError> {
-        let extra: Vec<_> = cfg.extra_patterns.iter().enumerate().map(|(index, p)| regex::RegexBuilder::new(p).case_insensitive(true).build().map(|regex| Rule { regex, replacement: VALUE_PLACEHOLDER, keep_values: &[] }).map_err(|source| RedactionError { index, source })).collect::<Result<_, _>>()?;
-        let allow_paths = cfg.allow_paths.iter().map(|p| resolve_allow_path(&if p.is_absolute() { p.to_path_buf() } else { base_dir.map_or_else(|| p.to_path_buf(), |b| b.join(p)) })).collect();
-        Ok(Self { enabled: cfg.enabled, block_sensitive_files: cfg.block_sensitive_files, extra: Arc::new(extra), exact: Arc::default(), allow_paths: Arc::new(allow_paths) })
+    pub fn disabled() -> Self {
+        Self {
+            enabled: false,
+            block_sensitive_files: false,
+            extra: Arc::default(),
+            exact: Arc::default(),
+            allow_paths: Arc::default(),
+        }
     }
-    pub fn with_enabled(mut self, enabled: bool) -> Self { self.enabled = enabled; self }
-    pub fn with_exact_secret(mut self, secret: &str) -> Self {
-        let s = secret.trim();
-        if s.len() >= EXACT_SECRET_MIN_LEN && !self.exact.iter().any(|e| e == s) { let mut v = Vec::clone(&self.exact); v.push(s.to_owned()); self.exact = Arc::new(v); }
+    pub fn new(cfg: &RedactionConfig, base_dir: Option<&Path>) -> Result<Self, RedactionError> {
+        let extra: Vec<_> = cfg
+            .extra_patterns
+            .iter()
+            .enumerate()
+            .map(|(index, p)| {
+                regex::RegexBuilder::new(p)
+                    .case_insensitive(true)
+                    .build()
+                    .map(|regex| Rule {
+                        regex,
+                        replacement: VALUE_PLACEHOLDER,
+                        keep_values: &[],
+                    })
+                    .map_err(|source| RedactionError { index, source })
+            })
+            .collect::<Result<_, _>>()?;
+        let allow_paths = cfg
+            .allow_paths
+            .iter()
+            .map(|p| {
+                resolve_allow_path(&if p.is_absolute() {
+                    p.to_path_buf()
+                } else {
+                    base_dir.map_or_else(|| p.to_path_buf(), |b| b.join(p))
+                })
+            })
+            .collect();
+        Ok(Self {
+            enabled: cfg.enabled,
+            block_sensitive_files: cfg.block_sensitive_files,
+            extra: Arc::new(extra),
+            exact: Arc::default(),
+            allow_paths: Arc::new(allow_paths),
+        })
+    }
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
         self
     }
-    pub fn is_enabled(&self) -> bool { self.enabled }
-    pub fn blocks_sensitive_files(&self) -> bool { self.block_sensitive_files }
-    pub fn is_sensitive_file(&self, path: &Path) -> bool { self.is_sensitive_read(path, path) }
-    pub(crate) fn is_sensitive_read(&self, req: &Path, res: &Path) -> bool { self.block_sensitive_files && (is_sensitive_filename(req) || is_sensitive_filename(res)) && !self.is_allow_listed(res) }
-    fn is_allow_listed(&self, path: &Path) -> bool { let c = comparable_path(&resolve_allow_path(path)); self.allow_paths.iter().any(|a| { let a = comparable_path(a); c == a || c.starts_with(&format!("{a}/")) }) }
-    pub fn redact(&self, kind: TextKind, text: &str) -> String { self.redact_counted(kind, text).0 }
-    pub(crate) fn filter_process(&self, kind: TextKind, res: &mut crate::process::ProcessResult) -> usize {
-        [(&mut res.stdout, res.stdout_truncated), (&mut res.stderr, res.stderr_truncated)].into_iter().map(|(t, trunc)| {
-            let (s, c) = if trunc && self.enabled { self.redact_truncated(kind, t) } else { self.redact_counted(kind, t) }; *t = s; c
-        }).sum()
+    pub fn with_exact_secret(mut self, secret: &str) -> Self {
+        let s = secret.trim();
+        if s.len() >= EXACT_SECRET_MIN_LEN && !self.exact.iter().any(|e| e == s) {
+            let mut v = Vec::clone(&self.exact);
+            v.push(s.to_owned());
+            self.exact = Arc::new(v);
+        }
+        self
+    }
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+    pub fn blocks_sensitive_files(&self) -> bool {
+        self.block_sensitive_files
+    }
+    pub fn is_sensitive_file(&self, path: &Path) -> bool {
+        self.is_sensitive_read(path, path)
+    }
+    pub(crate) fn is_sensitive_read(&self, req: &Path, res: &Path) -> bool {
+        self.block_sensitive_files
+            && (is_sensitive_filename(req) || is_sensitive_filename(res))
+            && !self.is_allow_listed(res)
+    }
+    fn is_allow_listed(&self, path: &Path) -> bool {
+        let c = comparable_path(&resolve_allow_path(path));
+        self.allow_paths.iter().any(|a| {
+            let a = comparable_path(a);
+            c == a || c.starts_with(&format!("{a}/"))
+        })
+    }
+    pub fn redact(&self, kind: TextKind, text: &str) -> String {
+        self.redact_counted(kind, text).0
+    }
+    pub(crate) fn filter_process(
+        &self,
+        kind: TextKind,
+        res: &mut crate::process::ProcessResult,
+    ) -> usize {
+        [
+            (&mut res.stdout, res.stdout_truncated),
+            (&mut res.stderr, res.stderr_truncated),
+        ]
+        .into_iter()
+        .map(|(t, trunc)| {
+            let (s, c) = if trunc && self.enabled {
+                self.redact_truncated(kind, t)
+            } else {
+                self.redact_counted(kind, t)
+            };
+            *t = s;
+            c
+        })
+        .sum()
     }
     fn redact_truncated(&self, kind: TextKind, text: &str) -> (String, usize) {
-        if let Some(s) = text.find("\n[... ") && let Some(rel) = text[s..].find(" bytes omitted ...]\n") {
+        if let Some(s) = text.find("\n[... ")
+            && let Some(rel) = text[s..].find(" bytes omitted ...]\n")
+        {
             let e = s + rel + " bytes omitted ...]\n".len();
-            let ((head, h1), (tail, h2)) = (self.redact_counted(kind, &text[..s]), self.redact_counted(kind, &text[e..]));
+            let ((head, h1), (tail, h2)) = (
+                self.redact_counted(kind, &text[..s]),
+                self.redact_counted(kind, &text[e..]),
+            );
             return (format!("{head}{}{tail}", &text[s..e]), h1 + h2);
         }
         self.redact_counted(kind, text)
     }
     pub fn redact_counted(&self, kind: TextKind, text: &str) -> (String, usize) {
-        if text.is_empty() || (!self.enabled && self.exact.is_empty()) { return (text.to_owned(), 0); }
+        if text.is_empty() || (!self.enabled && self.exact.is_empty()) {
+            return (text.to_owned(), 0);
+        }
         let (stage, hits) = self.redact_rules(kind, text);
-        if !self.enabled { return (stage, hits); }
-        let (out, pem) = redact_pem(&stage); (out, hits + pem)
+        if !self.enabled {
+            return (stage, hits);
+        }
+        let (out, pem) = redact_pem(&stage);
+        (out, hits + pem)
     }
     fn redact_rules(&self, kind: TextKind, text: &str) -> (String, usize) {
         let (mut hits, mut stage) = (0usize, Cow::Borrowed(text));
         for sec in self.exact.iter() {
-            if stage.contains(sec.as_str()) { hits += stage.matches(sec).count(); stage = Cow::Owned(stage.replace(sec, &format!("{LITERAL_PLACEHOLDER}{}", "\n".repeat(sec.bytes().filter(|&b| b == b'\n').count())))); }
+            if stage.contains(sec.as_str()) {
+                hits += stage.matches(sec).count();
+                stage = Cow::Owned(stage.replace(
+                    sec,
+                    &format!(
+                        "{LITERAL_PLACEHOLDER}{}",
+                        "\n".repeat(sec.bytes().filter(|&b| b == b'\n').count())
+                    ),
+                ));
+            }
         }
-        if !self.enabled { return (stage.into_owned(), hits); }
-        for r in self.extra.iter() { stage = apply(r, stage, &mut hits); }
-        if RULES.high_set.is_match(&stage) { for r in &RULES.high { stage = apply(r, stage, &mut hits); } }
-        let kv: &[&[Rule]] = match kind { TextKind::Config => &[&RULES.kv_config, &RULES.kv_config_space], TextKind::Output => &[&RULES.kv_literal, &RULES.kv_env], TextKind::Source => &[&RULES.kv_literal] };
-        for g in kv { for r in *g { stage = apply(r, stage, &mut hits); } }
+        if !self.enabled {
+            return (stage.into_owned(), hits);
+        }
+        for r in self.extra.iter() {
+            stage = apply(r, stage, &mut hits);
+        }
+        if RULES.high_set.is_match(&stage) {
+            for r in &RULES.high {
+                stage = apply(r, stage, &mut hits);
+            }
+        }
+        let kv: &[&[Rule]] = match kind {
+            TextKind::Config => &[&RULES.kv_config, &RULES.kv_config_space],
+            TextKind::Output => &[&RULES.kv_literal, &RULES.kv_env],
+            TextKind::Source => &[&RULES.kv_literal],
+        };
+        for g in kv {
+            for r in *g {
+                stage = apply(r, stage, &mut hits);
+            }
+        }
         (stage.into_owned(), hits)
     }
     pub fn redact_value(&self, val: &mut serde_json::Value) -> usize {
-        match val { serde_json::Value::String(t) => { let (r, c) = self.redact_counted(TextKind::Source, t); *t = r; c } serde_json::Value::Array(a) => a.iter_mut().map(|v| self.redact_value(v)).sum(), serde_json::Value::Object(m) => m.values_mut().map(|v| self.redact_value(v)).sum(), _ => 0 }
+        match val {
+            serde_json::Value::String(t) => {
+                let (r, c) = self.redact_counted(TextKind::Source, t);
+                *t = r;
+                c
+            }
+            serde_json::Value::Array(a) => a.iter_mut().map(|v| self.redact_value(v)).sum(),
+            serde_json::Value::Object(m) => m.values_mut().map(|v| self.redact_value(v)).sum(),
+            _ => 0,
+        }
     }
-    pub fn redact_list(&self, kind: TextKind, items: &mut [String]) -> usize { items.iter_mut().map(|s| { let (r, c) = self.redact_counted(kind, s); *s = r; c }).sum() }
+    pub fn redact_list(&self, kind: TextKind, items: &mut [String]) -> usize {
+        items
+            .iter_mut()
+            .map(|s| {
+                let (r, c) = self.redact_counted(kind, s);
+                *s = r;
+                c
+            })
+            .sum()
+    }
     pub fn redact_diff(&self, diff: &str) -> (String, usize) {
-        if !self.enabled || diff.is_empty() { return self.redact_counted(TextKind::Source, diff); }
-        let (mut kind, mut stage, mut hits) = (TextKind::Source, String::with_capacity(diff.len() + 64), 0usize);
+        if !self.enabled || diff.is_empty() {
+            return self.redact_counted(TextKind::Source, diff);
+        }
+        let (mut kind, mut stage, mut hits) = (
+            TextKind::Source,
+            String::with_capacity(diff.len() + 64),
+            0usize,
+        );
         for line in diff.split_inclusive('\n') {
             let (body, term) = line.strip_suffix('\n').map_or((line, ""), |b| (b, "\n"));
-            for m in ["+++ b/", "--- a/"] { if let Some(p) = body.strip_prefix(m).filter(|&p| p != "/dev/null") { kind = text_kind_for_path(Path::new(p.trim_end_matches('"'))); } }
-            let (r, c) = self.redact_rules(kind, body); hits += c; stage.push_str(&r); stage.push_str(term);
+            for m in ["+++ b/", "--- a/"] {
+                if let Some(p) = body.strip_prefix(m).filter(|&p| p != "/dev/null") {
+                    kind = text_kind_for_path(Path::new(p.trim_end_matches('"')));
+                }
+            }
+            let (r, c) = self.redact_rules(kind, body);
+            hits += c;
+            stage.push_str(&r);
+            stage.push_str(term);
         }
-        let (text, pem) = redact_pem(&stage); (text, hits + pem)
+        let (text, pem) = redact_pem(&stage);
+        (text, hits + pem)
     }
 }
 
-pub fn text_kind_for_path(path: &Path) -> TextKind { if is_config_path(path) { TextKind::Config } else { TextKind::Source } }
+pub fn text_kind_for_path(path: &Path) -> TextKind {
+    if is_config_path(path) {
+        TextKind::Config
+    } else {
+        TextKind::Source
+    }
+}
 pub fn text_kind_for_command(command: &str) -> TextKind {
-    let toks: Vec<&str> = command.split_whitespace().map(|t| t.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '$' | '{' | '}' | '(' | ')'))).collect();
-    let is_env = toks.first().is_some_and(|f| matches!(f.rsplit(['/', '\\']).next().unwrap_or(f).to_ascii_lowercase().as_str(), "env" | "printenv" | "set" | "export"));
-    if is_env || toks.iter().any(|t| is_config_path(Path::new(t))) { TextKind::Config } else { TextKind::Output }
+    let toks: Vec<&str> = command
+        .split_whitespace()
+        .map(|t| {
+            t.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '$' | '{' | '}' | '(' | ')'))
+        })
+        .collect();
+    let is_env = toks.first().is_some_and(|f| {
+        matches!(
+            f.rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(f)
+                .to_ascii_lowercase()
+                .as_str(),
+            "env" | "printenv" | "set" | "export"
+        )
+    });
+    if is_env || toks.iter().any(|t| is_config_path(Path::new(t))) {
+        TextKind::Config
+    } else {
+        TextKind::Output
+    }
 }
 fn is_config_path(path: &Path) -> bool {
-    let Some(l) = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()) else { return false };
-    l.starts_with(".env") || matches!(l.as_str(), ".netrc" | ".git-credentials") || path.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "ini" | "toml" | "yaml" | "yml" | "properties" | "conf" | "cfg" | "env"))
+    let Some(l) = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+    else {
+        return false;
+    };
+    l.starts_with(".env")
+        || matches!(l.as_str(), ".netrc" | ".git-credentials")
+        || path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+            matches!(
+                e.to_ascii_lowercase().as_str(),
+                "ini" | "toml" | "yaml" | "yml" | "properties" | "conf" | "cfg" | "env"
+            )
+        })
 }
 pub fn introduces_placeholder(old_str: &str, new_str: &str) -> bool {
-    static MARKERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[REDACTED(?::[^\]\r\n]+)?\]").expect("markers"));
+    static MARKERS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\[REDACTED(?::[^\]\r\n]+)?\]").expect("markers"));
     let mut existing = HashMap::<&str, usize>::new();
-    for m in MARKERS.find_iter(old_str) { *existing.entry(m.as_str()).or_default() += 1; }
-    for m in MARKERS.find_iter(new_str) { let Some(c) = existing.get_mut(m.as_str()).filter(|c| **c > 0) else { return true }; *c -= 1; }
+    for m in MARKERS.find_iter(old_str) {
+        *existing.entry(m.as_str()).or_default() += 1;
+    }
+    for m in MARKERS.find_iter(new_str) {
+        let Some(c) = existing.get_mut(m.as_str()).filter(|c| **c > 0) else {
+            return true;
+        };
+        *c -= 1;
+    }
     false
 }
 fn apply<'a>(rule: &Rule, text: Cow<'a, str>, hits: &mut usize) -> Cow<'a, str> {
     let mut count = 0usize;
     let out = rule.regex.replace_all(text.as_ref(), |caps: &Captures| {
-        if caps.get(2).is_some_and(|v| rule.keep_values.contains(&v.as_str())) { return caps.get(0).map_or_else(String::new, |w| w.as_str().to_owned()); }
+        if caps
+            .get(2)
+            .is_some_and(|v| rule.keep_values.contains(&v.as_str()))
+        {
+            return caps
+                .get(0)
+                .map_or_else(String::new, |w| w.as_str().to_owned());
+        }
         count += 1;
-        let mut exp = String::new(); caps.expand(rule.replacement, &mut exp);
-        if let Some(w) = caps.get(0) { exp.extend(std::iter::repeat_n('\n', w.as_str().bytes().filter(|&b| b == b'\n').count().saturating_sub(exp.bytes().filter(|&b| b == b'\n').count()))); }
+        let mut exp = String::new();
+        caps.expand(rule.replacement, &mut exp);
+        if let Some(w) = caps.get(0) {
+            exp.extend(std::iter::repeat_n(
+                '\n',
+                w.as_str()
+                    .bytes()
+                    .filter(|&b| b == b'\n')
+                    .count()
+                    .saturating_sub(exp.bytes().filter(|&b| b == b'\n').count()),
+            ));
+        }
         exp
     });
     *hits += count;
-    match out { Cow::Borrowed(_) => text, Cow::Owned(s) => Cow::Owned(s) }
+    match out {
+        Cow::Borrowed(_) => text,
+        Cow::Owned(s) => Cow::Owned(s),
+    }
 }
 fn redact_pem(text: &str) -> (String, usize) {
-    if !text.contains("PRIVATE KEY-----") { return (text.to_owned(), 0); }
-    let (mut lines, mut hits, mut in_block): (Vec<(String, &'static str)>, usize, Option<bool>) = (Vec::new(), 0, None);
+    if !text.contains("PRIVATE KEY-----") {
+        return (text.to_owned(), 0);
+    }
+    let (mut lines, mut hits, mut in_block): (Vec<(String, &'static str)>, usize, Option<bool>) =
+        (Vec::new(), 0, None);
     for line in text.split_inclusive('\n') {
         let (body, term) = line.strip_suffix('\n').map_or((line, ""), |b| (b, "\n"));
-        if in_block.is_none() && !PEM_BEGIN.is_match(body) && let Some(end) = PEM_END.find(body) {
+        if in_block.is_none()
+            && !PEM_BEGIN.is_match(body)
+            && let Some(end) = PEM_END.find(body)
+        {
             let mut prior = false;
             for (prev, _) in lines.iter_mut().rev() {
                 let t = prev.trim();
-                if t.is_empty() || t == PRIVATE_KEY_PLACEHOLDER { continue; }
-                if looks_like_b64(t, 32) { *prev = PRIVATE_KEY_PLACEHOLDER.into(); prior = true; } else { break; }
+                if t.is_empty() || t == PRIVATE_KEY_PLACEHOLDER {
+                    continue;
+                }
+                if looks_like_b64(t, 32) {
+                    *prev = PRIVATE_KEY_PLACEHOLDER.into();
+                    prior = true;
+                } else {
+                    break;
+                }
             }
             let head = body[..end.start()].trim();
             if prior || looks_like_b64(head, 32) {
                 hits += 1;
-                lines.push((if head.is_empty() || head == PRIVATE_KEY_PLACEHOLDER { body.to_owned() } else { format!("{PRIVATE_KEY_PLACEHOLDER}{}", &body[end.start()..]) }, term));
+                lines.push((
+                    if head.is_empty() || head == PRIVATE_KEY_PLACEHOLDER {
+                        body.to_owned()
+                    } else {
+                        format!("{PRIVATE_KEY_PLACEHOLDER}{}", &body[end.start()..])
+                    },
+                    term,
+                ));
                 continue;
             }
         }
         lines.push((redact_pem_line(body, &mut in_block, &mut hits), term));
     }
     let mut out = String::with_capacity(text.len() + 32);
-    for (b, t) in lines { out.push_str(&b); out.push_str(t); }
+    for (b, t) in lines {
+        out.push_str(&b);
+        out.push_str(t);
+    }
     (out, hits)
 }
 fn redact_pem_line(body: &str, in_block: &mut Option<bool>, hits: &mut usize) -> String {
     if let Some(counted) = *in_block {
         if let Some(end) = PEM_END.find(body) {
-            let head = body[..end.start()].trim(); *in_block = None;
-            return if head.is_empty() || head == PRIVATE_KEY_PLACEHOLDER { body.to_owned() } else { if !counted { *hits += 1; } format!("{PRIVATE_KEY_PLACEHOLDER}{}", &body[end.start()..]) };
+            let head = body[..end.start()].trim();
+            *in_block = None;
+            return if head.is_empty() || head == PRIVATE_KEY_PLACEHOLDER {
+                body.to_owned()
+            } else {
+                if !counted {
+                    *hits += 1;
+                }
+                format!("{PRIVATE_KEY_PLACEHOLDER}{}", &body[end.start()..])
+            };
         }
-        if body.trim().is_empty() || body.trim() == PRIVATE_KEY_PLACEHOLDER { return body.to_owned(); }
-        if !counted { *hits += 1; }
-        *in_block = Some(true); return PRIVATE_KEY_PLACEHOLDER.to_owned();
+        if body.trim().is_empty() || body.trim() == PRIVATE_KEY_PLACEHOLDER {
+            return body.to_owned();
+        }
+        if !counted {
+            *hits += 1;
+        }
+        *in_block = Some(true);
+        return PRIVATE_KEY_PLACEHOLDER.to_owned();
     }
-    let Some(begin) = PEM_BEGIN.find(body) else { return body.to_owned() };
+    let Some(begin) = PEM_BEGIN.find(body) else {
+        return body.to_owned();
+    };
     let (head, rest) = body.split_at(begin.end());
     if let Some(end) = PEM_END.find(rest) {
-        if rest[..end.start()].trim().is_empty() { body.to_owned() } else { *hits += 1; format!("{head}{PRIVATE_KEY_PLACEHOLDER}{}", &rest[end.start()..]) }
-    } else if rest.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ';' | '\\')).is_empty() {
-        *in_block = Some(false); body.to_owned()
+        if rest[..end.start()].trim().is_empty() {
+            body.to_owned()
+        } else {
+            *hits += 1;
+            format!("{head}{PRIVATE_KEY_PLACEHOLDER}{}", &rest[end.start()..])
+        }
+    } else if rest
+        .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ';' | '\\'))
+        .is_empty()
+    {
+        *in_block = Some(false);
+        body.to_owned()
     } else if looks_like_key_material(rest) {
-        let t = rest.trim_end(); *hits += 1; format!("{head}{PRIVATE_KEY_PLACEHOLDER}{}", &t[t.trim_end_matches(['"', '\'', '}', ']', ',', ';', ')']).len()..])
-    } else { body.to_owned() }
+        let t = rest.trim_end();
+        *hits += 1;
+        format!(
+            "{head}{PRIVATE_KEY_PLACEHOLDER}{}",
+            &t[t.trim_end_matches(['"', '\'', '}', ']', ',', ';', ')'])
+                .len()..]
+        )
+    } else {
+        body.to_owned()
+    }
 }
-fn looks_like_b64(line: &str, min: usize) -> bool { let t = line.trim(); t.len() >= min && t.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=')) }
+fn looks_like_b64(line: &str, min: usize) -> bool {
+    let t = line.trim();
+    t.len() >= min
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+}
 fn looks_like_key_material(text: &str) -> bool {
-    let mut c = text.replace("\\n", "").replace("\\r", ""); c.retain(|ch| !ch.is_whitespace() && !matches!(ch, '"' | '\'' | '\\'));
-    looks_like_b64(c.trim_end_matches(['}', ']', ',', ';', ')']), SOURCE_LITERAL_MIN_LEN)
+    let mut c = text.replace("\\n", "").replace("\\r", "");
+    c.retain(|ch| !ch.is_whitespace() && !matches!(ch, '"' | '\'' | '\\'));
+    looks_like_b64(
+        c.trim_end_matches(['}', ']', ',', ';', ')']),
+        SOURCE_LITERAL_MIN_LEN,
+    )
 }
 fn resolve_allow_path(path: &Path) -> PathBuf {
     let (mut cur, mut missing) = (path.to_path_buf(), Vec::new());
     loop {
         match std::fs::canonicalize(&cur) {
-            Ok(c) => { let mut r = strip_verbatim_prefix(c); for seg in missing.into_iter().rev() { r.push(seg); } return r; }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => { let Some(n) = cur.file_name().map(|n| n.to_os_string()) else { break }; missing.push(n); match cur.parent() { Some(p) => cur = p.to_path_buf(), None => break } }
+            Ok(c) => {
+                let mut r = strip_verbatim_prefix(c);
+                for seg in missing.into_iter().rev() {
+                    r.push(seg);
+                }
+                return r;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let Some(n) = cur.file_name().map(|n| n.to_os_string()) else {
+                    break;
+                };
+                missing.push(n);
+                match cur.parent() {
+                    Some(p) => cur = p.to_path_buf(),
+                    None => break,
+                }
+            }
             Err(_) => break,
         }
     }
     strip_verbatim_prefix(path)
 }
-fn comparable_path(path: &Path) -> String { let t = strip_verbatim_prefix(path).to_string_lossy().replace('\\', "/"); if cfg!(windows) { t.to_lowercase() } else { t } }
+fn comparable_path(path: &Path) -> String {
+    let t = strip_verbatim_prefix(path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    if cfg!(windows) { t.to_lowercase() } else { t }
+}
 
 #[cfg(test)]
 mod tests {
@@ -689,13 +1119,33 @@ mod tests {
         };
         let hits = redactor().filter_process(TextKind::Output, &mut result);
         assert!(hits >= 3, "hits={hits}");
-        assert!(result.stdout.contains("error[E0308]: mismatched types"), "{}", result.stdout);
-        assert!(result.stdout.contains("[REDACTED:AWS_ACCESS_KEY_ID]"), "{}", result.stdout);
-        assert!(result.stdout.contains("[REDACTED:PRIVATE_KEY]"), "{}", result.stdout);
+        assert!(
+            result.stdout.contains("error[E0308]: mismatched types"),
+            "{}",
+            result.stdout
+        );
+        assert!(
+            result.stdout.contains("[REDACTED:AWS_ACCESS_KEY_ID]"),
+            "{}",
+            result.stdout
+        );
+        assert!(
+            result.stdout.contains("[REDACTED:PRIVATE_KEY]"),
+            "{}",
+            result.stdout
+        );
         assert!(!result.stdout.contains(body), "{}", result.stdout);
         assert!(!result.stdout.contains(&aws), "{}", result.stdout);
-        assert!(result.stderr.contains("panic at src/lib.rs:42"), "{}", result.stderr);
-        assert!(result.stderr.contains("DB_PASSWORD=[REDACTED]"), "{}", result.stderr);
+        assert!(
+            result.stderr.contains("panic at src/lib.rs:42"),
+            "{}",
+            result.stderr
+        );
+        assert!(
+            result.stderr.contains("DB_PASSWORD=[REDACTED]"),
+            "{}",
+            result.stderr
+        );
         assert!(!result.stderr.contains("hunter2"), "{}", result.stderr);
     }
 

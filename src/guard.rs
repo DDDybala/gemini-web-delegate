@@ -11,45 +11,87 @@ pub const DEFAULT_TIMEOUT_MS: u64 = HARD_TIMEOUT_MS;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum GuardError {
-    #[error("call id is already active: {0}")] DuplicateCallId(String),
-    #[error("execution was cancelled")] Cancelled,
-    #[error("execution exceeded timeout of {timeout_ms} ms")] Timeout { timeout_ms: u64 },
+    #[error("call id is already active: {0}")]
+    DuplicateCallId(String),
+    #[error("execution was cancelled")]
+    Cancelled,
+    #[error("execution exceeded timeout of {timeout_ms} ms")]
+    Timeout { timeout_ms: u64 },
 }
 
 #[derive(Clone, Default)]
-pub struct ExecutionGuard { active: Arc<Mutex<HashMap<String, CancellationToken>>> }
+pub struct ExecutionGuard {
+    active: Arc<Mutex<HashMap<String, CancellationToken>>>,
+}
 
 impl ExecutionGuard {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     pub fn register(&self, call_id: impl Into<String>) -> Result<CancellationToken, GuardError> {
         let id = call_id.into();
         let mut active = self.active.lock().expect("guard lock");
-        if active.contains_key(&id) { return Err(GuardError::DuplicateCallId(id)); }
+        if active.contains_key(&id) {
+            return Err(GuardError::DuplicateCallId(id));
+        }
         let token = CancellationToken::new();
         active.insert(id, token.clone());
         Ok(token)
     }
 
     pub fn cancel(&self, call_id: &str) -> bool {
-        let Some(token) = self.active.lock().expect("guard lock").get(call_id).cloned() else { return false };
+        let Some(token) = self
+            .active
+            .lock()
+            .expect("guard lock")
+            .get(call_id)
+            .cloned()
+        else {
+            return false;
+        };
         token.cancel();
         true
     }
 
     pub fn cancel_all(&self) -> usize {
-        let tokens: Vec<_> = self.active.lock().expect("guard lock").values().cloned().collect();
-        for t in &tokens { t.cancel(); }
+        let tokens: Vec<_> = self
+            .active
+            .lock()
+            .expect("guard lock")
+            .values()
+            .cloned()
+            .collect();
+        for t in &tokens {
+            t.cancel();
+        }
         tokens.len()
     }
 
-    pub fn remove(&self, call_id: &str) -> bool { self.active.lock().expect("guard lock").remove(call_id).is_some() }
-
-    pub async fn run_with_guard<F: Future>(&self, call_id: impl Into<String>, timeout_ms: u64, future: F) -> Result<F::Output, GuardError> {
-        self.run_with_limit(call_id, timeout_ms.min(HARD_TIMEOUT_MS), future).await
+    pub fn remove(&self, call_id: &str) -> bool {
+        self.active
+            .lock()
+            .expect("guard lock")
+            .remove(call_id)
+            .is_some()
     }
 
-    pub async fn run_with_limit<F: Future>(&self, call_id: impl Into<String>, timeout_ms: u64, future: F) -> Result<F::Output, GuardError> {
+    pub async fn run_with_guard<F: Future>(
+        &self,
+        call_id: impl Into<String>,
+        timeout_ms: u64,
+        future: F,
+    ) -> Result<F::Output, GuardError> {
+        self.run_with_limit(call_id, timeout_ms.min(HARD_TIMEOUT_MS), future)
+            .await
+    }
+
+    pub async fn run_with_limit<F: Future>(
+        &self,
+        call_id: impl Into<String>,
+        timeout_ms: u64,
+        future: F,
+    ) -> Result<F::Output, GuardError> {
         let call_id = call_id.into();
         let token = self.register(call_id.clone())?;
         let res = tokio::select! {
@@ -62,14 +104,23 @@ impl ExecutionGuard {
 }
 
 pub fn truncate_utf8(input: &str, max_bytes: usize, hint: &str) -> String {
-    if input.len() <= max_bytes { return input.to_owned(); }
+    if input.len() <= max_bytes {
+        return input.to_owned();
+    }
     let hint = &hint[..floor_char_boundary(hint, max_bytes.min(hint.len()))];
     let end = floor_char_boundary(input, (max_bytes - hint.len()).min(input.len()));
     let mut out = String::with_capacity(end + hint.len());
-    out.push_str(&input[..end]); out.push_str(hint); out
+    out.push_str(&input[..end]);
+    out.push_str(hint);
+    out
 }
 
-fn floor_char_boundary(text: &str, mut idx: usize) -> usize { while !text.is_char_boundary(idx) { idx -= 1; } idx }
+fn floor_char_boundary(text: &str, mut idx: usize) -> usize {
+    while !text.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
 
 #[cfg(test)]
 mod tests {

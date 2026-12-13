@@ -161,13 +161,33 @@ fn cross_review_gating_verdict_parsing_and_outcome_application_work() {
         "acceptance_passed": true,
         "changed_files": ["src/lib.rs"],
     });
-    assert!(should_run_cross_review(Some(TaskTemplate::Build), &ok_build, cfg));
-    assert!(should_run_cross_review(Some(TaskTemplate::ReconBuild), &ok_build, cfg));
-    assert!(!should_run_cross_review(Some(TaskTemplate::Review), &ok_build, cfg));
-    assert!(!should_run_cross_review(Some(TaskTemplate::Build), &ok_build, CrossReviewConfig::default()));
+    assert!(should_run_cross_review(
+        Some(TaskTemplate::Build),
+        &ok_build,
+        cfg
+    ));
+    assert!(should_run_cross_review(
+        Some(TaskTemplate::ReconBuild),
+        &ok_build,
+        cfg
+    ));
+    assert!(!should_run_cross_review(
+        Some(TaskTemplate::Review),
+        &ok_build,
+        cfg
+    ));
+    assert!(!should_run_cross_review(
+        Some(TaskTemplate::Build),
+        &ok_build,
+        CrossReviewConfig::default()
+    ));
 
     let failed_acc = json!({"status": "completed", "acceptance_passed": false});
-    assert!(!should_run_cross_review(Some(TaskTemplate::Build), &failed_acc, cfg));
+    assert!(!should_run_cross_review(
+        Some(TaskTemplate::Build),
+        &failed_acc,
+        cfg
+    ));
 
     let approve_res = json!({
         "status": "completed",
@@ -205,5 +225,10 @@ fn cross_review_gating_verdict_parsing_and_outcome_application_work() {
     let mut non_blocking_out = ok_build;
     apply_cross_review_outcome(&mut non_blocking_out, &rejected, Some("t_rev"), 1, false);
     assert_eq!(non_blocking_out["status"], "completed");
-    assert!(!non_blocking_out["risk_points"].as_array().unwrap().is_empty());
+    assert!(
+        !non_blocking_out["risk_points"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 }
