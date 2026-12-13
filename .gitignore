@@ -1,0 +1,23 @@
+# Rust build artifacts
+target/
+
+# Local binaries & distribution archives
+bin/*.exe*
+bin/gemlatch
+dist/
+
+# Runtime state & logs
+.runtime/
+config/.runtime/
+*.log
+.mcp-trash/
+
+# Secrets & OAuth credentials
+*.key
+master_bearer
+owner_code
+cookie_secret
+store.json
+
+# OS metadata
+.DS_Store

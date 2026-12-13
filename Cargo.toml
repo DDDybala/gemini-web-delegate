@@ -1,0 +1,56 @@
+[package]
+name = "gemlatch"
+version = "0.6.6"
+edition = "2024"
+rust-version = "1.96"
+description = "Turn Gemini Web into your local Coding Agent and a native Antigravity Subagent — single-binary Rust Streamable HTTP MCP gateway with closed-loop delegation, workspace hot-switch, atomic patches, and rollback."
+license = "GPL-3.0-only"
+readme = "README.md"
+keywords = ["mcp", "gemini", "antigravity", "subagent", "coding-agent"]
+categories = ["command-line-utilities", "development-tools"]
+
+[workspace]
+members = ["."]
+resolver = "3"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
+[profile.release]
+strip = true
+lto = "thin"
+
+[dependencies]
+axum = "0.8.9"
+base64 = "0.23.1"
+jiff = "1.0.3"
+clap = { version = "4.6.10", features = ["derive"] }
+globset = "0.4.22"
+grep-regex = "0.1.15"
+grep-searcher = "0.1.18"
+ignore = "0.4.35"
+rand = "0.10.4"
+regex = "1.13.2"
+rmcp = { version = "3.12.0", default-features = false, features = ["base64", "macros", "server", "transport-streamable-http-server"] }
+schemars = "1.2.3"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["raw_value"] }
+sha2 = "0.11.3"
+similar = "3.2.1"
+subtle = "2.6.1"
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["full"] }
+futures-util = "0.3"
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake"] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
+toml = "1.2.3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"] }

@@ -1,0 +1,56 @@
+max_timeout_ms = 18000
+# Read-only tool response budget (bytes); shell_exec has a separate 64 KiB per-stream cap.
+max_response_bytes = 98304
+# Safe-by-default: the restricted shell_exec tool is hidden and rejected unless an
+# operator opts in here or starts the gateway with --enable-shell-exec. Enabling it
+# is NOT an OS sandbox and is not covered by rollback_last.
+allow_shell_exec = false
+# Opt-in delegation task bus tools (get_pending_task, report_task_done).
+# Off by default so safe mode exposes 8 tools (or 9 with shell_exec).
+enable_delegate = false
+# Opt-in unrestricted filesystem mode (allows absolute/cross-directory paths;
+# allowlist.toml and secret.key remain protected). Off by default (safe-by-default).
+# allow_unrestricted_fs = false
+# Opt-in read_image tool for inspecting PNG/JPEG/WebP/GIF images (off by default).
+# allow_read_image = false
+# Optional extra directories for read_image, batch_read, code_outline, code_search, and workspace_snapshot.
+# extra_read_roots = []
+
+# The shipped allowlist cannot change tracked files: cargo_check and git_readonly
+# are read_only = true (also the only valid safe_patch `verify` targets), and
+# cargo_test can only run tests, never build/run/install.
+#
+# Need `cargo run`, `git commit`, etc.? See examples/allowlist.writable.toml and
+# copy what you need into this file. Those presets are not snapshotted and
+# cannot be rolled back.
+
+# Write scopes apply to safe_patch. An empty allowlist does not narrow the workspace.
+allowed_write_globs = []
+forbidden_paths = []
+
+[redaction]
+enabled = true
+block_sensitive_files = true
+# extra_patterns = []
+# allow_paths = []
+
+[presets.cargo_check]
+read_only = true
+program = "cargo"
+fixed_args = ["check", "--message-format=short"]
+allow_extra_args = false
+
+# Not a verifier: tests can write files and hang, so read_only stays false and
+# safe_patch refuses verify="cargo_test".
+[presets.cargo_test]
+program = "cargo"
+fixed_args = ["test"]
+allow_extra_args = true
+allowed_arg_pattern = "^[a-zA-Z0-9_:\\-]+$"
+
+[presets.git_readonly]
+read_only = true
+program = "git"
+# Verify-on-write supplies no arguments; explicit scoped_exec args override these.
+default_args = ["status", "--short"]
+allowed_subcommands = ["status", "diff", "log", "branch"]

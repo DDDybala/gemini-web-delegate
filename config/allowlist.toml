@@ -1,0 +1,63 @@
+max_timeout_ms = 18000
+max_response_bytes = 98304
+allow_shell_exec = false
+enable_delegate = true
+enable_async_jobs = true
+allow_unrestricted_fs = false
+allow_read_image = false
+
+allowed_write_globs = []
+forbidden_paths = []
+
+[redaction]
+enabled = true
+block_sensitive_files = true
+
+[presets.cargo_check]
+read_only = true
+program = "cargo"
+fixed_args = ["check", "--message-format=short"]
+allow_extra_args = false
+
+[presets.cargo_test]
+program = "cargo"
+fixed_args = ["test"]
+allow_extra_args = true
+allowed_arg_pattern = "^[a-zA-Z0-9_:\\-]+$"
+
+[presets.pytest]
+program = "python"
+fixed_args = ["-m", "pytest"]
+allow_extra_args = true
+allowed_arg_pattern = "^[a-zA-Z0-9_./:\\-]+$"
+
+[presets.npm_test]
+program = "npm"
+fixed_args = ["test"]
+allow_extra_args = true
+allowed_arg_pattern = "^[a-zA-Z0-9_./:\\-]+$"
+
+[presets.git_readonly]
+read_only = true
+program = "git"
+default_args = ["status", "--short"]
+allowed_subcommands = ["status", "diff", "log", "branch"]
+
+[presets.ruff]
+read_only = true
+program = "python"
+fixed_args = ["-m", "ruff", "check"]
+allow_extra_args = true
+allowed_arg_pattern = "^[a-zA-Z0-9_./:\\-]+$"
+
+[presets.python_unittest]
+program = "python"
+fixed_args = ["-m", "unittest"]
+allow_extra_args = true
+allowed_arg_pattern = "^[a-zA-Z0-9_./:\\-]+$"
+
+[presets.dotnet_test]
+program = "dotnet"
+fixed_args = ["test", "--nologo"]
+allow_extra_args = true
+allowed_arg_pattern = "^[a-zA-Z0-9_./:=\\-]+$"

@@ -1,0 +1,64 @@
+# Node.js / TypeScript / JavaScript workspace allowlist example — pass via `--allowlist` outside `--root`.
+# `tsc_check`, `eslint_check`, and `git_readonly` are `read_only = true`.
+#
+# Windows note: `scoped_exec` forbids `.cmd` / `.bat` / `.ps1` / `.sh` suffixes and shell wrappers.
+# On Windows, `npm`, `tsc`, `eslint`, and `vitest` are usually installed as `.cmd` shims and will be
+# rejected by default. Instead, invoke `node` directly against the JS entrypoint in `node_modules`, e.g.:
+#
+# [presets.tsc_check]
+# read_only = true
+# program = "node"
+# fixed_args = ["./node_modules/typescript/bin/tsc", "--noEmit"]
+# allow_extra_args = false
+#
+# [presets.eslint_check]
+# read_only = true
+# program = "node"
+# fixed_args = ["./node_modules/eslint/bin/eslint.js"]
+# default_args = ["."]
+# allow_extra_args = true
+# allowed_arg_pattern = "^[a-zA-Z0-9_./\\-]+$"
+#
+# [presets.vitest_run]
+# read_only = false
+# program = "node"
+# fixed_args = ["./node_modules/vitest/vitest.mjs", "run"]
+# allow_extra_args = true
+# allowed_arg_pattern = "^[a-zA-Z0-9_./\\-]+$"
+
+max_timeout_ms = 18000
+max_response_bytes = 98304
+allow_shell_exec = false
+enable_delegate = false
+
+[presets.tsc_check]
+read_only = true
+program = "tsc"
+fixed_args = ["--noEmit"]
+allow_extra_args = false
+
+[presets.eslint_check]
+read_only = true
+program = "eslint"
+default_args = ["."]
+allow_extra_args = true
+allowed_arg_pattern = "^[a-zA-Z0-9_./\\-]+$"
+
+[presets.vitest_run]
+read_only = false
+program = "vitest"
+fixed_args = ["run"]
+allow_extra_args = true
+allowed_arg_pattern = "^[a-zA-Z0-9_./\\-]+$"
+
+[presets.npm_test]
+read_only = false
+program = "npm"
+fixed_args = ["test"]
+allow_extra_args = false
+
+[presets.git_readonly]
+read_only = true
+program = "git"
+default_args = ["status", "--short"]
+allowed_subcommands = ["status", "diff", "log", "branch"]
