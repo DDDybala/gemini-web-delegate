@@ -6,6 +6,7 @@
 
 ```text
 .
+├── install.cmd                   # Windows 双击一键安装入口（绕过 PowerShell 执行策略并暂停显示结果）
 ├── src/                          # GemLatch Rust 网关、CDP 调度、OAuth 与 MCP stdio 桥源码
 ├── config/
 │   ├── allowlist.toml            # 默认命令白名单与脱敏/安全策略模板
@@ -13,9 +14,10 @@
 ├── plugin/
 │   └── gemini-web-delegate/      # Antigravity 插件本体（plugin.json、rules/AGENTS.md 等）
 ├── scripts/
-│   ├── install.ps1               # Windows（PowerShell 5.1+）一键编译、装插件、写 MCP 与规则
-│   ├── install.sh                # macOS / Linux 一键安装脚本
-│   └── init-oauth-funnel.ps1     # Windows Tailscale Funnel + OAuth 初始化并输出 owner_code
+│   ├── install.ps1               # Windows 一键引导安装（免 Rust 自动下载预编译包 + 插件 + MCP + Funnel/OAuth + 自检）
+│   ├── install.sh                # macOS / Linux 一键引导安装（与 install.ps1 全功能对齐）
+│   ├── init-oauth-funnel.ps1     # Windows Tailscale Funnel + OAuth 初始化并复制 owner_code
+│   └── init-oauth-funnel.sh      # macOS / Linux Tailscale Funnel + OAuth 初始化并复制 owner_code
 ├── docs/
 │   ├── quickstart-agy.md         # 本文档：Antigravity-网页 Gemini 复刻手册
 │   ├── setup.md                  # 通用安装、ngrok/cloudflared 隧道与手动配置
@@ -27,21 +29,22 @@
 
 ## 2. 前置条件
 
-1. **Rust 工具链**：`Rust 1.96+`（`cargo --version` 可用；若已有预编译二进制放于 `bin/`，安装脚本可加 `-SkipBuild` / `--skip-build` 跳过编译）。
-2. **Google Chrome 136+**：用于本地回环 CDP（默认端口 `9222`）及独立用户配置目录。
-3. **个人 Google 账号与 Gemini Developer Mode**：
+1. **Google Chrome 136+**：用于本地回环 CDP（默认端口 `9222`）及独立用户配置目录。
+2. **个人 Google 账号与 Gemini Developer Mode**：
    - 将 Google 账号语言设为 **English (United States)** 并重新加载 [gemini.google.com](https://gemini.google.com)。
    - 开启 **Gemini Apps Activity / History**。
    - 确认左侧边栏 **Preferences** 下可见 `</> Developer Mode` 入口。
-4. **公网 HTTPS 隧道（推荐 Tailscale Funnel）**：
-   - 安装并登录 [Tailscale](https://tailscale.com/download)，并在 Tailscale 管理后台为当前 tailnet 开启 Funnel 权限。
-5. **宿主 Agent**：已安装 Antigravity（同样兼容 Codex、Claude Code、Cursor）。
+3. **公网 HTTPS 隧道（推荐 Tailscale Funnel）**：
+   - 安装并登录 [Tailscale](https://tailscale.com/download)（Windows 可执行 `winget install Tailscale.Tailscale`），并在 Tailscale 管理后台为当前 tailnet 开启 Funnel 权限。
+4. **宿主 Agent**：已安装 Antigravity（同样兼容 Codex、Claude Code、Cursor）。
+5. **Rust 工具链（可选）**：仅在指定 `-FromSource` / `--from-source` 或离线环境需要本地编译时才需要 `Rust 1.96+`；默认安装脚本会自动从 GitHub Releases 下载并校验预编译二进制。
 
-## 3. 一键安装
+## 3. 新手一键引导安装（推荐）
 
-### Windows（PowerShell 5.1+）
+### Windows（双击或 PowerShell 5.1+）
 
-在仓库根目录执行：
+- **最简单方式**：直接在资源管理器中**双击仓库根目录的 `install.cmd`**（自动绕过 PowerShell 执行策略，结束后停留窗口方便复制 URL 与 Owner Code）。
+- **命令行方式**（在仓库根目录执行）：
 
 ```powershell
 .\scripts\install.ps1
@@ -51,58 +54,55 @@
 
 | 参数 | 默认值 | 说明 |
 |---|---|---|
+| `-Agent` | `antigravity` | 目标宿主 Agent：`antigravity` / `claude` / `cursor` / `codex` / `all` |
 | `-Port` | `18020` | 本地 GemLatch 网关端口 |
 | `-CdpPort` | `9222` | Chrome CDP 调试端口 |
 | `-Mention` | `agy` | Gemini Developer Mode 中的 Custom MCP App 名称（不带 `@`） |
 | `-WebModel` | `Neon,Hydrogen` | 候选 Gemini 网页端模型列表 |
 | `-Thinking` | `high` | 思考模式档位 |
-| `-SkipBuild` | 关闭 | 跳过 `cargo build --release`（复用已有 `bin\gemlatch.exe`） |
-| `-Force` | 关闭 | 强制重新编译并覆盖已有 `allowlist.toml` |
+| `-FromSource` | 关闭 | 强制使用本地 `cargo build --release` 从源码编译 |
+| `-SkipBuild` | 关闭 | 跳过下载与编译（复用已有 `bin\gemlatch.exe`） |
+| `-SkipFunnel` | 关闭 | 跳过 Tailscale Funnel 与 OAuth 初始化（改用 ngrok/cloudflared 或稍后配置） |
+| `-InstallDaemon` | 关闭 | 直接注册开机自启后台守护（跳过交互询问） |
+| `-NonInteractive` | 关闭 | 静默模式，不弹出交互式确认 |
+| `-Force` | 关闭 | 强制重新下载/编译并覆盖已有 `allowlist.toml` |
 
-脚本将自动完成：
-1. 按需执行 `cargo build --release` 并拷贝 `target\release\gemlatch.exe` 到 `bin\gemlatch.exe`。
-2. 复制 `plugin\gemini-web-delegate` 到 `%USERPROFILE%\.gemini\config\plugins\gemini-web-delegate`。
-3. 若 `%USERPROFILE%\.config\gemini-long-tx-proxy\allowlist.toml` 不存在（或指定 `-Force`），复制 `config\allowlist.toml`。
-4. 执行 `bin\gemlatch.exe setup-agent --agent antigravity --port ... --sync-rules`，写入 MCP 配置并同步全局委派规则。
+脚本将自动完成 6 个步骤：
+1. **环境预检**：检测 Chrome、Tailscale 与可选 Cargo 状态，缺失时给出精确安装提示。
+2. **零 Rust 获取二进制**：优先复用已有 `bin\gemlatch.exe`，否则自动从 GitHub Releases 下载 Windows 预编译包并校验 `SHA256SUMS.txt`；仅当下载不可用或指定 `-FromSource` 时回退到 `cargo build --release`。
+3. **安装插件**：复制 `plugin\gemini-web-delegate` 到 `%USERPROFILE%\.gemini\config\plugins\gemini-web-delegate`。
+4. **写入配置与规则**：初始化 `%USERPROFILE%\.config\gemini-long-tx-proxy\allowlist.toml` 并执行 `gemlatch setup-agent --agent ... --sync-rules`。
+5. **自动串联 Funnel + OAuth**：若已安装 Tailscale（且未传 `-SkipFunnel`），自动执行 `scripts\init-oauth-funnel.ps1` 输出 `MCP Endpoint URL` 并复制 `Owner Code` 到剪贴板。
+6. **拉起服务与自检**：按需注册开机自启，自动运行 `ensure-ready` 与 `doctor`。
 
 ### macOS / Linux（bash）
 
 ```bash
-chmod +x ./scripts/install.sh ./scripts/init-oauth-funnel.ps1
+chmod +x ./scripts/install.sh ./scripts/init-oauth-funnel.sh
 ./scripts/install.sh
 ```
 
-支持 `--port`、`--cdp-port`、`--mention`、`--web-model`、`--thinking`、`--skip-build`、`--force`。插件安装到 `~/.gemini/config/plugins/gemini-web-delegate`，配置目录位于 `~/.config/gemini-long-tx-proxy/`，二进制位于 `bin/gemlatch`。
+支持 `--agent`、`--port`、`--cdp-port`、`--mention`、`--web-model`、`--thinking`、`--from-source`、`--skip-build`、`--skip-funnel`、`--install-daemon`、`--non-interactive`、`--force`。插件安装到 `~/.gemini/config/plugins/gemini-web-delegate`，配置目录位于 `~/.config/gemini-long-tx-proxy/`，二进制位于 `bin/gemlatch`（Apple Silicon macOS 与 x86_64 Linux 自动下载预编译包）。
 
-## 4. 公网 HTTPS（Tailscale Funnel）与 OAuth 配置
+## 4. 单独初始化公网 HTTPS（Tailscale Funnel）与 OAuth
 
-### Windows 一键初始化
+若在安装时跳过了 Funnel，或重装 Tailscale 后需要重新输出凭据，可单独运行：
+
+### Windows
 
 ```powershell
-.\scripts\init-oauth-funnel.ps1 -Port 18020
+.\scripts\init-oauth-funnel.ps1 -Port 18020 -Mention agy
 ```
 
-脚本会自动检查并开启 `tailscale funnel --bg 18020`，提取 `*.ts.net` 公网域名，以 `--oauth-dir` 一次性拉起网关生成 `master_bearer`、`owner_code`、`cookie_secret` 与 `store.json`，并在终端输出：
-- **MCP Endpoint URL**：`https://<你的域名>.ts.net/mcp`
-- **Owner Code**：首次 OAuth 授权时输入的凭据
-
-### macOS / Linux 手动初始化
+### macOS / Linux
 
 ```bash
-tailscale funnel --bg 18020
-tailscale funnel status   # 记录 https://<your-host>.ts.net
-
-./bin/gemlatch \
-  --root "$PWD" \
-  --allowlist "$HOME/.config/gemini-long-tx-proxy/allowlist.toml" \
-  --key-file "$HOME/.config/gemini-long-tx-proxy/secret.key" \
-  --host 127.0.0.1 --port 18020 \
-  --enable-delegate --enable-async-jobs \
-  --oauth-dir "$HOME/.config/gemini-long-tx-proxy" \
-  --public-host <your-host>.ts.net
-# 看到服务启动并生成凭据后可 Ctrl+C，随后查看 owner_code：
-cat "$HOME/.config/gemini-long-tx-proxy/owner_code"
+./scripts/init-oauth-funnel.sh --port 18020 --mention agy
 ```
+
+两个脚本均会自动检查并开启 `tailscale funnel --bg 18020`，提取 `*.ts.net` 公网域名，以 `--oauth-dir` 一次性拉起网关生成 `master_bearer`、`owner_code`、`cookie_secret` 与 `store.json`，复制 `Owner Code` 到剪贴板并在终端输出：
+- **MCP Endpoint URL**：`https://<你的域名>.ts.net/mcp`
+- **Owner Code**：首次 OAuth 授权时输入的凭据
 
 ### 在 Gemini 网页端注册 Custom MCP App
 
@@ -163,3 +163,12 @@ cat "$HOME/.config/gemini-long-tx-proxy/owner_code"
 # 如需卸载
 .\bin\gemlatch.exe daemon uninstall --port 18020 --cdp-port 9222
 ```
+
+## 9. 多设备共存（台式机 + 笔记本）防冲突要点
+
+同一 Google 账号的 Gemini Developer Mode 可以同时注册多台设备（如台式机 + 笔记本）的 Custom MCP App，满足以下要点即可互不干扰：
+
+1. **必须使用不同的 App 名称（`--mention`）**：例如台式机用 `agy-pc`、笔记本用 `agy-laptop`（在安装脚本传入 `-Mention agy-pc` / `--mention agy-laptop`）。不要两台机器都叫同一个名字，否则 Gemini 网页端 `@` 菜单与工具路由会发生混淆。
+2. **网络与认证天然隔离**：每台设备的 Tailscale Funnel 域名（`*.ts.net`）、本地 OAuth 凭据（`~/.config/gemini-long-tx-proxy/`）、回环网关端口（`127.0.0.1:18020`）、Chrome CDP（`127.0.0.1:9222`）及本地会话池（按 `workspace_root` + `mentioned_app` 隔离）均相互独立，无需改本地端口。
+3. **前缀安全匹配**：内置的 `@mention` 选择逻辑已优先精确匹配应用名，即使一台叫 `agy`、另一台叫 `agy-laptop` 也不会误点到前缀重叠的设备。
+4. **避免跨设备共用同一会话与注意账号配额**：不要手动在笔记本上对台式机创建的对话执行 `--continue`；两台机器共享同一 Google 账号的网页端模型额度，若同时高并发派单可能触发限流（退出码 `15`）。

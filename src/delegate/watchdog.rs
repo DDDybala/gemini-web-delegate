@@ -1127,7 +1127,7 @@ async fn execute_prepared_outcome(
         }
         res = Box::pin(page.prepare_and_send(session.as_ref(), skip_mention, initial_probe)) => res,
     };
-    let (base_replies, base_queries) = match prep_res {
+    let baseline = match prep_res {
         Ok(b) => b,
         Err(StartError::NeedsHuman {
             block,
@@ -1194,9 +1194,9 @@ async fn execute_prepared_outcome(
     }
     match Box::pin(watchdog_loop(
         page,
-        base_replies,
-        base_queries,
+        baseline,
         submitted.seq,
+        submitted.nonce.as_deref(),
         &mut sess,
         &mut last_url,
         cancel,
@@ -1234,7 +1234,7 @@ impl DelegatePage<'_> {
         session: Option<&DelegateSession>,
         skip_mention: bool,
         initial_probe: Option<PageProbe>,
-    ) -> Result<(usize, usize), StartError> {
+    ) -> Result<ReplyBaseline, StartError> {
         let Self {
             opts,
             cdp,
@@ -1272,7 +1272,7 @@ impl DelegatePage<'_> {
             None::<Instant>,
             HydrationTracker::new(Instant::now()),
         );
-        let (mut base_replies, base_queries) = loop {
+        let mut baseline = loop {
             let p = if let Some(p) = seeded.take()
                 && p.ready_state != "interactive"
             {
@@ -1344,8 +1344,9 @@ impl DelegatePage<'_> {
                 false
             };
             if ready {
+                let baseline = ReplyBaseline::from_probe(&p);
                 (web_meta.ui_mode, web_meta.web_model) = (p.ui_mode, p.web_model);
-                break (p.reply_count, p.user_query_count);
+                break baseline;
             }
             match hydration.observe(
                 Instant::now(),
@@ -1465,13 +1466,13 @@ impl DelegatePage<'_> {
                     ),
                 )));
             }
+            baseline = ReplyBaseline::from_probe(&v);
             if v.ui_mode.is_some() {
                 web_meta.ui_mode = v.ui_mode;
             }
             if v.web_model.is_some() {
                 web_meta.web_model = v.web_model;
             }
-            base_replies = v.reply_count;
         }
         if let Some(m) = web_meta.web_model.as_deref() {
             super::ensure_observed_model_ready(opts.port, m)
@@ -1519,7 +1520,7 @@ impl DelegatePage<'_> {
                 format!("failed to send trigger prompt: {e}"),
             )),
         })?;
-        Ok((base_replies, base_queries))
+        Ok(baseline)
     }
 }
 
@@ -1595,11 +1596,38 @@ fn notify_approval_required() {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ReplyBaseline {
+    reply_count: usize,
+    user_query_count: usize,
+    last_reply_len: usize,
+    last_reply_fingerprint: u32,
+}
+impl ReplyBaseline {
+    fn from_probe(p: &PageProbe) -> Self {
+        Self {
+            reply_count: p.reply_count,
+            user_query_count: p.user_query_count,
+            last_reply_len: p.last_reply_len,
+            last_reply_fingerprint: p.last_reply_fingerprint,
+        }
+    }
+    fn has_new_reply(self, p: &PageProbe, total_calls: u64, read_only: bool) -> bool {
+        let grew = p.reply_count > self.reply_count;
+        let changed = (p.user_query_count > self.user_query_count || total_calls > 0)
+            && p.last_reply_len > 0
+            && (p.last_reply_len != self.last_reply_len
+                || p.last_reply_fingerprint != self.last_reply_fingerprint);
+        (grew || changed) && (read_only || p.last_reply_len > 0)
+    }
+}
+
 #[derive(Default)]
 struct ReplyStability {
     previous: Option<(usize, usize, u32, String)>,
     idle_samples: u8,
     last_idle_sample_at: Option<Instant>,
+    stalled_generating_since: Option<Instant>,
 }
 impl ReplyStability {
     fn observe(&mut self, p: &PageProbe, has_new: bool, busy: bool) -> bool {
@@ -1615,10 +1643,29 @@ impl ReplyStability {
             p.last_reply_fingerprint,
             p.last_reply_preview.clone(),
         ));
-        if busy || p.generating || !has_new || !same {
+        if busy || !has_new || !same {
             self.reset_idle();
             return false;
         }
+        if p.generating {
+            let since = *self
+                .stalled_generating_since
+                .get_or_insert_with(Instant::now);
+            let stall_limit = if p.last_reply_preview.contains("[[[END_GL_RESULT_") {
+                Duration::from_secs(8)
+            } else if p.last_reply_len > 0 {
+                Duration::from_secs(90)
+            } else {
+                return false;
+            };
+            if since.elapsed() < stall_limit {
+                self.idle_samples = 0;
+                self.last_idle_sample_at = None;
+                return false;
+            }
+            return true;
+        }
+        self.stalled_generating_since = None;
         let (gap, req) = if p.last_reply_preview.contains("[[[END_GL_RESULT_") {
             (Duration::from_millis(300), 2)
         } else {
@@ -1631,7 +1678,11 @@ impl ReplyStability {
         self.idle_samples >= req
     }
     fn reset_idle(&mut self) {
-        (self.idle_samples, self.last_idle_sample_at) = (0, None);
+        (
+            self.idle_samples,
+            self.last_idle_sample_at,
+            self.stalled_generating_since,
+        ) = (0, None, None);
     }
     fn last_preview(&self) -> &str {
         self.previous.as_ref().map_or("", |(_, _, _, t)| t)
@@ -1703,9 +1754,9 @@ impl AcceptanceDeadline {
 
 async fn watchdog_loop(
     mut page: DelegatePage<'_>,
-    mut base_replies: usize,
-    base_queries: usize,
+    mut baseline: ReplyBaseline,
     mut last_seq: u64,
+    submitted_nonce: Option<&str>,
     session: &mut DelegateSession,
     last_saved_url: &mut String,
     cancel: tokio_util::sync::CancellationToken,
@@ -1730,7 +1781,8 @@ async fn watchdog_loop(
         None::<TaskEnvelope>,
     );
     let (mut rollback_streak, mut no_prog, mut send_fails, mut approve_streak, mut last_sig) =
-        (0u8, 0u8, 0u8, 0u8, (0u64, 0usize));
+        (0u8, 0u8, 0u8, 0u8, (0u64, 0usize, 0u32));
+    let mut last_progress_at = sent_at;
     let (mut next_probe, mut pending_wait, mut last_probe) = (
         tokio::time::Instant::now(),
         None,
@@ -1843,6 +1895,7 @@ async fn watchdog_loop(
                 if env.mcp_heartbeat.total_calls_for_task > last_sig.0 {
                     last_sig.0 = env.mcp_heartbeat.total_calls_for_task;
                     no_prog = 0;
+                    last_progress_at = Instant::now();
                 }
                 eff_dl = deadline.observe(
                     Instant::now(),
@@ -1920,17 +1973,25 @@ async fn watchdog_loop(
             ));
         }
         let total_calls = env.map_or(0, |e| e.mcp_heartbeat.total_calls_for_task);
-        if total_calls > last_sig.0 || probe.last_reply_len > last_sig.1 {
-            last_sig = (total_calls, probe.last_reply_len);
+        if total_calls > last_sig.0
+            || probe.last_reply_len != last_sig.1
+            || probe.last_reply_fingerprint != last_sig.2
+        {
+            last_sig = (
+                total_calls,
+                probe.last_reply_len,
+                probe.last_reply_fingerprint,
+            );
             no_prog = 0;
+            last_progress_at = Instant::now();
         }
         let elapsed = sent_at.elapsed();
         if !page.opts.continue_chat
             && (Duration::from_secs(14)..=Duration::from_secs(24)).contains(&elapsed)
             && total_calls == 0
             && !probe.generating
-            && probe.reply_count <= base_replies
-            && probe.user_query_count <= base_queries
+            && probe.reply_count <= baseline.reply_count
+            && probe.user_query_count <= baseline.user_query_count
             && !probe.approval_card_visible
         {
             rollback_streak += 1;
@@ -1946,8 +2007,87 @@ async fn watchdog_loop(
             e.mcp_heartbeat.in_flight_calls > 0
                 || (!read_only && recent_activity(&e.mcp_heartbeat, Duration::from_secs(15)))
         });
-        let has_new = probe.reply_count > base_replies && (read_only || probe.last_reply_len > 0);
+        let has_new = baseline.has_new_reply(&probe, total_calls, read_only);
         if !stability.observe(&probe, has_new, hb_active) {
+            if read_only
+                && !hb_active
+                && !probe.generating
+                && !has_new
+                && last_progress_at.elapsed() >= Duration::from_secs(45)
+            {
+                if let Some(partial) = saved_partial.take() {
+                    page.refresh_chat_url(session, last_saved_url).await;
+                    return Ok(WatchOutcome::report(
+                        page.finish_nonce(
+                            env,
+                            TaskStatus::CompletedUnreported,
+                            "Gemini Web reply still lacks a valid nonce-delimited result after one follow-up.",
+                            Some(partial),
+                        )
+                        .await,
+                    ));
+                }
+                if total_calls > 0 {
+                    if page.opts.nudge_once && no_prog == 0 {
+                        let nonce = env
+                            .and_then(|e| e.task.nonce.as_deref())
+                            .or(submitted_nonce);
+                        let nudge = match nonce {
+                            Some(n) => {
+                                let (open, close) = result_delimiters(n);
+                                format!(
+                                    "Please return the final read-only answer now, wrapped with {open} and {close}."
+                                )
+                            }
+                            None => "Please return the final read-only answer now.".into(),
+                        };
+                        match send_prompt(&page.cdp, page.selectors, None, &nudge, 1, false).await {
+                            Ok(()) => {
+                                no_prog = 1;
+                                last_progress_at = Instant::now();
+                                baseline = ReplyBaseline::from_probe(&probe);
+                                stability.reset_idle();
+                                next_probe = probe_delay(450);
+                                continue;
+                            }
+                            Err(DomError::ApprovalRequired {
+                                url,
+                                last_reply_preview,
+                            }) => {
+                                page.observe_chat_url(&url, session, last_saved_url);
+                                return Ok(WatchOutcome::report(
+                                    page.finish_human(
+                                        env,
+                                        HumanBlock::ApprovalCard,
+                                        &last_reply_preview,
+                                    )
+                                    .await,
+                                ));
+                            }
+                            Err(_) => {
+                                no_prog = 1;
+                                last_progress_at = Instant::now();
+                            }
+                        }
+                    } else {
+                        page.refresh_chat_url(session, last_saved_url).await;
+                        if page.reused_pool_slot && !page.opts.continue_chat {
+                            return Ok(WatchOutcome::RedispatchFresh {
+                                excluded_url: page.current_url.clone(),
+                            });
+                        }
+                        return Ok(WatchOutcome::report(
+                            page.finish_nonce(
+                                env,
+                                TaskStatus::TimedOut,
+                                "Read-only task stalled without a reply after MCP tool calls.",
+                                None,
+                            )
+                            .await,
+                        ));
+                    }
+                }
+            }
             next_probe = probe_delay(if has_new && !probe.generating {
                 450
             } else if elapsed < Duration::from_secs(16) {
@@ -1958,7 +2098,10 @@ async fn watchdog_loop(
             continue;
         }
         if read_only {
-            let Some(nonce) = env.and_then(|e| e.task.nonce.as_deref()) else {
+            let Some(nonce) = env
+                .and_then(|e| e.task.nonce.as_deref())
+                .or(submitted_nonce)
+            else {
                 next_probe = probe_delay(350);
                 continue;
             };
@@ -1983,7 +2126,11 @@ async fn watchdog_loop(
                     .await,
                 ));
             }
-            if !stability.observe(&latest, latest.reply_count > base_replies, false) {
+            if !stability.observe(
+                &latest,
+                baseline.has_new_reply(&latest, total_calls, true),
+                false,
+            ) {
                 next_probe = probe_delay(350);
                 continue;
             }
@@ -2021,7 +2168,7 @@ async fn watchdog_loop(
             }
             let (open, close) = result_delimiters(nonce);
             match send_prompt(&page.cdp, page.selectors, None, &format!("Please resend the same result wrapped with {open} and {close}."), 1, false).await {
-                Ok(()) => { saved_partial = Some(reply); base_replies = latest.reply_count; stability.reset_idle(); }
+                Ok(()) => { saved_partial = Some(reply); baseline = ReplyBaseline::from_probe(&latest); stability.reset_idle(); last_progress_at = Instant::now(); }
                 Err(DomError::ApprovalRequired { url, last_reply_preview }) => { page.observe_chat_url(&url, session, last_saved_url); return Ok(WatchOutcome::report(page.finish_human(env, HumanBlock::ApprovalCard, available_reply(&last_reply_preview, Some(&reply))).await)); }
                 Err(_) => return Ok(WatchOutcome::report(page.finish_nonce(env, TaskStatus::CompletedUnreported, "Gemini Web reply lacks a valid nonce-delimited result and the follow-up could not be confirmed.", Some(page.capture_reply(&reply).await)).await)),
             }
@@ -2051,7 +2198,9 @@ async fn watchdog_loop(
             };
             match send_prompt(&page.cdp, page.selectors, None, &nudge, 1, false).await {
                 Ok(()) => {
-                    (send_fails, no_prog, base_replies) = (0, no_prog + 1, probe.reply_count);
+                    (send_fails, no_prog, baseline) =
+                        (0, no_prog + 1, ReplyBaseline::from_probe(&probe));
+                    last_progress_at = Instant::now();
                     if no_prog >= 2 {
                         nudge_dl = Some(Instant::now() + Duration::from_secs(30));
                     }
@@ -2099,8 +2248,8 @@ async fn watchdog_loop(
 mod tests {
     use super::{
         AcceptanceDeadline, DelegateErrorKind, DelegateReport, Duration, HumanBlock,
-        HydrationAction, HydrationTracker, Instant, McpHeartbeat, PageProbe, ReplyStability,
-        TaskStatus, desktop_notify_disabled, extract_unreported_summary,
+        HydrationAction, HydrationTracker, Instant, McpHeartbeat, PageProbe, ReplyBaseline,
+        ReplyStability, TaskStatus, desktop_notify_disabled, extract_unreported_summary,
         should_evict_and_redispatch_on_start_error, should_keep_pool_slot,
     };
 
@@ -2244,6 +2393,49 @@ mod tests {
             st.last_idle_sample_at = Some(Instant::now() - Duration::from_secs(2));
             assert_eq!(st.observe(&probe, true, false), exp);
         }
+    }
+    #[test]
+    fn reply_baseline_detects_changed_reply_on_reused_tab_without_count_growth() {
+        let base = ReplyBaseline::from_probe(&PageProbe {
+            reply_count: 3,
+            user_query_count: 3,
+            last_reply_len: 120,
+            last_reply_fingerprint: 111,
+            ..Default::default()
+        });
+        let unchanged = PageProbe {
+            reply_count: 3,
+            user_query_count: 4,
+            last_reply_len: 120,
+            last_reply_fingerprint: 111,
+            ..Default::default()
+        };
+        assert!(!base.has_new_reply(&unchanged, 1, true));
+        let collapsed_new = PageProbe {
+            reply_count: 3,
+            user_query_count: 4,
+            last_reply_len: 250,
+            last_reply_fingerprint: 222,
+            ..Default::default()
+        };
+        assert!(base.has_new_reply(&collapsed_new, 0, true));
+        assert!(base.has_new_reply(&collapsed_new, 1, false));
+    }
+    #[test]
+    fn reply_stability_breaks_stuck_generating_when_nonce_end_delimiter_stalls() {
+        let mut st = ReplyStability::default();
+        let probe = PageProbe {
+            generating: true,
+            reply_count: 2,
+            last_reply_len: 80,
+            last_reply_fingerprint: 99,
+            last_reply_preview: "answer\n[[[END_GL_RESULT_0123456789abcdef]]]".into(),
+            ..Default::default()
+        };
+        assert!(!st.observe(&probe, true, false));
+        assert!(!st.observe(&probe, true, false));
+        st.stalled_generating_since = Some(Instant::now() - Duration::from_secs(9));
+        assert!(st.observe(&probe, true, false));
     }
     #[test]
     fn reply_stability_resets_when_only_the_full_reply_fingerprint_changes() {

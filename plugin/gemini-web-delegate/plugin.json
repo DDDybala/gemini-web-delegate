@@ -2,7 +2,7 @@
   "name": "gemini-web-delegate",
   "displayName": "Gemini Web Delegate",
   "version": "2.3.0",
-  "description": "Offload reading, multi-file edits, and builds/tests to Gemini Web (@Agy / @Gemini) via GemLatch v0.6.6+ (dual-tool agy_run & agy_job MCP, notifications/progress keepalive replacing 155s soft-timeout handoff, auto context inlining & acceptance gating, single-step recon_build, cross_review, DAG subtasks, worktree auto-merge, warm tab pool, and zero-script auto-bootstrap).",
+  "description": "Offload reading, multi-file edits, and builds/tests to Gemini Web (@Agy / @Gemini) via GemLatch v0.6.6+ (dual-tool agy_run & agy_job MCP, 120s/150s bounded sync wait with auto_detached handoff under 3m MCP client timeout, auto context inlining & acceptance gating, single-step recon_build, cross_review, DAG subtasks, worktree auto-merge, warm tab pool, and zero-script auto-bootstrap).",
   "suggestedPrompts": [
     "交给 Gemini (@Agy) 读完整个模块并补全单元测试",
     "用省额度模式让 @Agy 在隔离分支上重构并跑通全部测试",

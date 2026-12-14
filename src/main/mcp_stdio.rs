@@ -1,11 +1,11 @@
 use gemlatch::{
     delegate::{
         CrossReviewConfig, DelegateError, DelegateErrorKind, DelegateOptions, EnsureReadyOptions,
-        delegate_to_value, ensure_delegate_ready,
+        bound_report_value, delegate_to_value, ensure_delegate_ready,
         orchestrate::{OrchestrateRequest, SubtaskSpec, plan_subtask_waves},
         parse_web_model_candidates,
         pool::ConvPool,
-        wait_to_value_bounded,
+        wait_for_report,
     },
     guard::truncate_utf8,
     local_http::{get_json, post_json},
@@ -29,6 +29,9 @@ const PROTOCOL_VERSION: &str = "2024-11-05";
 const COMPACT_WRITE_MAX_BYTES: usize = 2048;
 const COMPACT_READONLY_MAX_BYTES: usize = 6144;
 const PROGRESS_INTERVAL_SEC: u64 = 15;
+const DEFAULT_MCP_SYNC_WAIT_SEC: u64 = 120;
+const MAX_MCP_SYNC_WAIT_SEC: u64 = 150;
+const DEFAULT_READONLY_TIMEOUT_SEC: u64 = 240;
 
 type NotificationSink = Arc<dyn Fn(Value) + Send + Sync>;
 struct ProgressGuard(tokio::task::JoinHandle<()>);
@@ -468,10 +471,18 @@ fn build_opts(
     let isolate = !is_followup && bool_arg(args, &["isolate"]).unwrap_or(!ro && clean_repo);
     let auto_merge =
         isolate && bool_arg(args, &["auto_merge"]).unwrap_or(!acceptance_commands.is_empty());
-    let timeout_sec = arg(args, &["timeout_sec"])
+    let default_timeout = if ro {
+        DEFAULT_READONLY_TIMEOUT_SEC
+    } else {
+        600
+    };
+    let mut timeout_sec = arg(args, &["timeout_sec"])
         .and_then(Value::as_u64)
-        .unwrap_or(600)
+        .unwrap_or(default_timeout)
         .clamp(10, 3600);
+    if is_followup {
+        timeout_sec = timeout_sec.min(MAX_MCP_SYNC_WAIT_SEC);
+    }
     let full = arg(args, &["detail_level"])
         .and_then(Value::as_str)
         .is_some_and(|v| v.eq_ignore_ascii_case("full"));
@@ -579,7 +590,135 @@ fn compact_response(val: Value, read_only: bool, full: bool) -> Value {
     out
 }
 
+fn resolve_sync_wait_sec(args: &Value, task_timeout_sec: u64) -> u64 {
+    let env_default = std::env::var("GEMLATCH_MCP_SYNC_WAIT_SEC")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_MCP_SYNC_WAIT_SEC);
+    arg(args, &["sync_wait_sec"])
+        .and_then(Value::as_u64)
+        .unwrap_or(env_default)
+        .clamp(1, MAX_MCP_SYNC_WAIT_SEC)
+        .min(task_timeout_sec.max(1))
+}
+
+fn auto_detached_response(
+    id_key: &str,
+    id: &str,
+    waited_sec: u64,
+    session_url: Option<&str>,
+) -> Value {
+    let mut out = json!({
+        "ok": true,
+        "status": "running",
+        "detached": true,
+        "auto_detached": true,
+        id_key: id,
+        "waited_sec": waited_sec,
+        "next_action": format!("agy_job(action=\"wait\", id=\"{id}\", timeout_sec={DEFAULT_MCP_SYNC_WAIT_SEC})"),
+        "summary": format!("Task is still running after {waited_sec}s; auto-switched to async to avoid the 3m MCP client timeout. Call agy_job(action=\"wait\", id=\"{id}\", timeout_sec={DEFAULT_MCP_SYNC_WAIT_SEC}) or agy_job(action=\"status\", id=\"{id}\")."),
+    });
+    if let Some(u) = session_url.filter(|s| !s.is_empty()) {
+        out["session_url"] = json!(u);
+    }
+    out
+}
+
+async fn poll_orchestrate_job(port: u16, jid: &str, wait_sec: u64) -> Option<Value> {
+    let dl = tokio::time::Instant::now() + Duration::from_secs(wait_sec.max(1));
+    loop {
+        if let Ok(job) =
+            get_json::<Value>(port, &format!("/local/jobs/{jid}"), Duration::from_secs(3)).await
+            && job.get("status").and_then(Value::as_str) != Some("running")
+        {
+            return Some(job);
+        }
+        let rem = dl.saturating_duration_since(tokio::time::Instant::now());
+        if rem.is_zero() {
+            return None;
+        }
+        tokio::time::sleep(rem.min(Duration::from_secs(1))).await;
+    }
+}
+
+fn remaining_sync_wait(sync_wait: u64, started: tokio::time::Instant) -> u64 {
+    sync_wait.saturating_sub(started.elapsed().as_secs())
+}
+
+async fn wait_task_bounded(
+    port: u16,
+    tid: &str,
+    ro: bool,
+    full: bool,
+    wait_sec: u64,
+    waited_total_sec: u64,
+    session_url: Option<&str>,
+) -> Value {
+    if wait_sec == 0 {
+        return tool_ok(auto_detached_response(
+            "task_id",
+            tid,
+            waited_total_sec,
+            session_url,
+        ));
+    }
+    let max_b = (!full).then_some(if ro {
+        COMPACT_READONLY_MAX_BYTES
+    } else {
+        COMPACT_WRITE_MAX_BYTES
+    });
+    match wait_for_report(port, tid, wait_sec).await {
+        Ok(report) if report.exit_reason == "wait_timeout" => tool_ok(auto_detached_response(
+            "task_id",
+            tid,
+            waited_total_sec,
+            session_url,
+        )),
+        Ok(report) => tool_ok(compact_response(
+            bound_report_value(&report, max_b),
+            ro,
+            full,
+        )),
+        Err(e) => tool_err_from_delegate(&e, Some(tid)),
+    }
+}
+
+async fn run_orchestrate_bounded(
+    port: u16,
+    mut req: OrchestrateRequest,
+    explicit_detach: bool,
+    sync_wait: u64,
+) -> Result<Value, DelegateError> {
+    req.opts.detach = true;
+    let started = post_json::<Value>(
+        port,
+        "/local/orchestrate",
+        &serde_json::to_value(&req).unwrap_or_default(),
+        Duration::from_secs(30),
+    )
+    .await
+    .map_err(|e| DelegateError::new(DelegateErrorKind::GatewayUnreachable, e.to_string()))?;
+    if explicit_detach {
+        return Ok(started);
+    }
+    let Some(jid) = started
+        .get("job_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(started);
+    };
+    match poll_orchestrate_job(port, jid, sync_wait).await {
+        Some(job) if job.get("status").and_then(Value::as_str) == Some("completed") => {
+            Ok(job.get("result").cloned().unwrap_or(job))
+        }
+        Some(job) => Ok(job),
+        None => Ok(auto_detached_response("job_id", jid, sync_wait, None)),
+    }
+}
+
 async fn call_run(cfg: Arc<McpStdioConfig>, args: Value, force_followup: bool) -> Value {
+    let call_started = tokio::time::Instant::now();
     let Some(dir) = args
         .get("dir")
         .and_then(Value::as_str)
@@ -612,8 +751,37 @@ async fn call_run(cfg: Arc<McpStdioConfig>, args: Value, force_followup: bool) -
             "batch".into(),
             clean,
         );
+        let explicit_detach = opts.detach;
+        let sync_wait = resolve_sync_wait_sec(&args, opts.timeout_sec);
         if let Err(e) = ensure_fresh_ready(&cfg, &ws).await {
             return tool_err_from_delegate(&e, None);
+        }
+        let rem_wait = remaining_sync_wait(sync_wait, call_started);
+        if !explicit_detach && rem_wait == 0 {
+            let req = OrchestrateRequest {
+                opts: DelegateOptions {
+                    detach: true,
+                    ..opts
+                },
+                cross_review: cr_cfg,
+                subtasks: specs,
+                max_parallel: arg(&args, &["max_parallel"])
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1)
+                    .clamp(1, 4) as usize,
+            };
+            return match run_orchestrate_bounded(cfg.port, req, true, 1).await {
+                Ok(started) => match started.get("job_id").and_then(Value::as_str) {
+                    Some(jid) => tool_ok(auto_detached_response(
+                        "job_id",
+                        jid,
+                        call_started.elapsed().as_secs(),
+                        None,
+                    )),
+                    None => tool_ok(started),
+                },
+                Err(e) => tool_err_from_delegate(&e, None),
+            };
         }
         let req = OrchestrateRequest {
             opts,
@@ -624,17 +792,11 @@ async fn call_run(cfg: Arc<McpStdioConfig>, args: Value, force_followup: bool) -
                 .unwrap_or(1)
                 .clamp(1, 4) as usize,
         };
-        return post_json::<Value>(
-            cfg.port,
-            "/local/orchestrate",
-            &serde_json::to_value(&req).unwrap_or_default(),
-            Duration::from_secs(3600),
-        )
-        .await
-        .map_or_else(
-            |e| tool_err(&format!("gateway orchestrate failed: {e}")),
-            tool_ok,
-        );
+        return match run_orchestrate_bounded(cfg.port, req, explicit_detach, rem_wait.max(1)).await
+        {
+            Ok(v) => tool_ok(v),
+            Err(e) => tool_err_from_delegate(&e, None),
+        };
     }
     let Some(prompt) = args
         .get("prompt")
@@ -662,7 +824,7 @@ async fn call_run(cfg: Arc<McpStdioConfig>, args: Value, force_followup: bool) -
         && !ro
         && arg(&args, &["isolate"]).is_none()
         && is_clean_git_repo(ws.clone()).await;
-    let opts = build_opts(
+    let mut opts = build_opts(
         &cfg,
         ws.clone(),
         &args,
@@ -671,28 +833,68 @@ async fn call_run(cfg: Arc<McpStdioConfig>, args: Value, force_followup: bool) -
         prompt,
         clean,
     );
+    let explicit_detach = opts.detach;
+    let sync_wait = resolve_sync_wait_sec(&args, opts.timeout_sec);
     if let Err(e) = ensure_fresh_ready(&cfg, &ws).await {
         return tool_err_from_delegate(&e, None);
     }
-    let res = if !is_followup && cr_cfg.enabled {
-        post_json::<Value>(
+    if !is_followup && cr_cfg.enabled {
+        let rem_wait = remaining_sync_wait(sync_wait, call_started);
+        let req = OrchestrateRequest {
+            opts,
+            cross_review: cr_cfg,
+            subtasks: Vec::new(),
+            max_parallel: 1,
+        };
+        if !explicit_detach && rem_wait == 0 {
+            return match run_orchestrate_bounded(cfg.port, req, true, 1).await {
+                Ok(started) => match started.get("job_id").and_then(Value::as_str) {
+                    Some(jid) => tool_ok(auto_detached_response(
+                        "job_id",
+                        jid,
+                        call_started.elapsed().as_secs(),
+                        None,
+                    )),
+                    None => tool_ok(compact_response(started, ro, full)),
+                },
+                Err(e) => tool_err_from_delegate(&e, None),
+            };
+        }
+        return match run_orchestrate_bounded(cfg.port, req, explicit_detach, rem_wait.max(1)).await
+        {
+            Ok(v) => tool_ok(compact_response(v, ro, full)),
+            Err(e) => tool_err_from_delegate(&e, None),
+        };
+    }
+    if !explicit_detach {
+        opts.detach = true;
+        let started = match delegate_to_value(opts).await {
+            Ok(v) => v,
+            Err(e) => return tool_err_from_delegate(&e, None),
+        };
+        let Some(tid) = started
+            .get("task_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+        else {
+            return tool_ok(compact_response(started, ro, full));
+        };
+        let session_url = started.get("session_url").and_then(Value::as_str);
+        let rem_wait = remaining_sync_wait(sync_wait, call_started);
+        let waited_total = call_started.elapsed().as_secs().max(sync_wait);
+        return wait_task_bounded(
             cfg.port,
-            "/local/orchestrate",
-            &serde_json::to_value(&OrchestrateRequest {
-                opts,
-                cross_review: cr_cfg,
-                subtasks: Vec::new(),
-                max_parallel: 1,
-            })
-            .unwrap_or_default(),
-            Duration::from_secs(3600),
+            &tid,
+            ro,
+            full,
+            rem_wait,
+            waited_total,
+            session_url,
         )
-        .await
-        .map_err(|e| DelegateError::new(DelegateErrorKind::GatewayUnreachable, e.to_string()))
-    } else {
-        delegate_to_value(opts).await
-    };
-    match res {
+        .await;
+    }
+    match delegate_to_value(opts).await {
         Ok(v) => tool_ok(compact_response(v, ro, full)),
         Err(e) => tool_err_from_delegate(&e, None),
     }
@@ -723,14 +925,15 @@ async fn call_job(cfg: Arc<McpStdioConfig>, args: Value, fixed_action: Option<&s
             .map_or_else(|e| tool_err(&format!("cancel failed: {e}")), tool_ok)
         }
         "wait" => {
+            let call_started = tokio::time::Instant::now();
             let Some(tid) = id else {
                 return tool_err("missing required parameter: id");
             };
             let timeout = args
                 .get("timeout_sec")
                 .and_then(Value::as_u64)
-                .unwrap_or(600)
-                .clamp(1, 3600);
+                .unwrap_or(DEFAULT_MCP_SYNC_WAIT_SEC)
+                .clamp(1, MAX_MCP_SYNC_WAIT_SEC);
             let full = args
                 .get("detail_level")
                 .and_then(Value::as_str)
@@ -742,19 +945,29 @@ async fn call_job(cfg: Arc<McpStdioConfig>, args: Value, fixed_action: Option<&s
             )
             .await
             {
-                return tool_ok(job);
+                if job.get("status").and_then(Value::as_str) != Some("running") {
+                    return tool_ok(job);
+                }
+                return match poll_orchestrate_job(cfg.port, &tid, timeout).await {
+                    Some(done) => tool_ok(done),
+                    None => tool_ok(auto_detached_response("job_id", &tid, timeout, None)),
+                };
             }
-            match wait_to_value_bounded(
+            let is_ro = get_json::<Value>(
                 cfg.port,
-                &tid,
-                timeout,
-                (!full).then_some(COMPACT_WRITE_MAX_BYTES),
+                &format!("/local/tasks/{tid}"),
+                Duration::from_secs(2),
             )
             .await
-            {
-                Ok(v) => tool_ok(compact_response(v, false, full)),
-                Err(e) => tool_err_from_delegate(&e, Some(&tid)),
-            }
+            .ok()
+            .and_then(|v| {
+                v.pointer("/task/template")
+                    .and_then(Value::as_str)
+                    .map(|t| matches!(t, "recon" | "review"))
+            })
+            .unwrap_or(false);
+            let rem_wait = remaining_sync_wait(timeout, call_started);
+            wait_task_bounded(cfg.port, &tid, is_ro, full, rem_wait, timeout, None).await
         }
         _ => {
             let path = id.as_ref().map_or_else(
@@ -930,6 +1143,50 @@ mod tests {
         );
         let specs = parse_subtasks(&json!({"subtasks": [{"id": "a", "prompt": "p1"}, {"id": "b", "prompt": "p2", "depends_on": ["a"]}]})).unwrap();
         assert_eq!(plan_subtask_waves(&specs).unwrap(), vec![vec![0], vec![1]]);
+    }
+    #[test]
+    fn sync_wait_and_readonly_timeout_stay_under_mcp_client_hard_limit() {
+        assert_eq!(
+            resolve_sync_wait_sec(&json!({}), 600),
+            DEFAULT_MCP_SYNC_WAIT_SEC
+        );
+        assert_eq!(
+            resolve_sync_wait_sec(&json!({"options": {"sync_wait_sec": 300}}), 600),
+            MAX_MCP_SYNC_WAIT_SEC
+        );
+        assert_eq!(resolve_sync_wait_sec(&json!({}), 45), 45);
+        let cfg = test_cfg();
+        let ro_opts = build_opts(
+            &cfg,
+            PathBuf::from("."),
+            &json!({}),
+            false,
+            Some(TaskTemplate::Recon),
+            "explain".into(),
+            false,
+        );
+        assert_eq!(ro_opts.timeout_sec, DEFAULT_READONLY_TIMEOUT_SEC);
+        let fu_opts = build_opts(
+            &cfg,
+            PathBuf::from("."),
+            &json!({}),
+            true,
+            None,
+            "continue".into(),
+            false,
+        );
+        assert!(fu_opts.timeout_sec <= MAX_MCP_SYNC_WAIT_SEC);
+        let handoff = auto_detached_response(
+            "task_id",
+            "t_demo",
+            120,
+            Some("https://gemini.google.com/app/abc"),
+        );
+        assert_eq!(handoff["ok"], true);
+        assert_eq!(handoff["status"], "running");
+        assert_eq!(handoff["auto_detached"], true);
+        assert_eq!(handoff["task_id"], "t_demo");
+        assert!(handoff["next_action"].as_str().unwrap().contains("agy_job"));
     }
     #[tokio::test]
     async fn progress_ticker_emits_and_stops_on_drop() {

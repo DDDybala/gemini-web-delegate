@@ -13,6 +13,7 @@ param(
     [int]$Port = 18020,
     [string]$PublicHost = "",
     [string]$OAuthDir = "",
+    [string]$Mention = "agy",
     [switch]$KeepRunning
 )
 
@@ -177,18 +178,28 @@ Write-Host "==> [3/3] Gemini Web Developer Mode registration details" -Foregroun
 $OwnerCodePath = Join-Path $OAuthDir "owner_code"
 $OwnerCode = (Get-Content -Path $OwnerCodePath -Raw).Trim()
 
+$CopiedNote = ""
+if (Get-Command Set-Clipboard -ErrorAction SilentlyContinue) {
+    try {
+        Set-Clipboard -Value $OwnerCode
+        $CopiedNote = " (copied to clipboard)"
+    } catch {
+        # Clipboard unavailable in headless sessions; ignore
+    }
+}
+
 Write-Host ""
 Write-Host "============================================================" -ForegroundColor Green
 Write-Host "  MCP Endpoint URL : https://$PublicHost/mcp"
 Write-Host "  Protocol         : Streamable HTTP"
 Write-Host "  Auth             : OAuth (enter owner_code on authorize page)"
-Write-Host "  Owner Code       : $OwnerCode" -ForegroundColor Yellow
+Write-Host "  Owner Code       : $OwnerCode$CopiedNote" -ForegroundColor Yellow
 Write-Host "============================================================" -ForegroundColor Green
 Write-Host ""
 Write-Host "Steps in Gemini Web (https://gemini.google.com):"
 Write-Host "  1. Set Google Account language to English (United States) and enable Gemini Apps Activity."
 Write-Host "  2. Open Preferences -> </> Developer Mode -> Add Custom MCP App."
-Write-Host "  3. Enter Name = agy (matching --mention), URL = https://$PublicHost/mcp, Protocol = Streamable HTTP."
+Write-Host "  3. Enter Name = $Mention (matching --mention), URL = https://$PublicHost/mcp, Protocol = Streamable HTTP."
 Write-Host "  4. Start the gateway before clicking Save/Authorize:"
 Write-Host "     .\bin\gemlatch.exe ensure-ready --port $Port --public-host $PublicHost --format text"
 Write-Host "  5. When redirected to https://$PublicHost/oauth/authorize, paste the Owner Code above and approve."

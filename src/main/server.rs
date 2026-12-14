@@ -389,7 +389,7 @@ impl WorkspaceManager {
             let rec = bus
                 .submit_task_at(req, cur.sandbox(), None, None)
                 .map_err(map_bus)?;
-            let mut resp = json!({"task_id": rec.task_id, "status": rec.status, "seq": rec.seq, "base_head": rec.base_head});
+            let mut resp = json!({"task_id": rec.task_id, "status": rec.status, "seq": rec.seq, "nonce": rec.nonce, "base_head": rec.base_head});
             if let Some(rt) = rt {
                 resp["report_path"] = json!(strip_verbatim_prefix(
                     rt.full_report_path(&rec.task_id).map_err(internal)?
@@ -428,7 +428,7 @@ impl WorkspaceManager {
             req.base_head = lease.isolation.as_ref().map(|i| i.base.clone()).or_else(|| resolve_git_head(cur.root()));
             let rec = bus.submit_task_at(req, tools.as_ref().map_or(cur.sandbox(), |t| t.sandbox()), Some(id.clone()), lease.isolation.as_ref().map(|i| i.branch.clone())).map_err(map_bus)?;
             if let Some(tools) = tools { self.replace_tools(tools); }
-            Ok(json!({"task_id": rec.task_id, "status": rec.status, "seq": rec.seq, "base_head": rec.base_head, "report_path": strip_verbatim_prefix(rt.full_report_path(&id).map_err(internal)?), "root": strip_verbatim_prefix(&lease.active_root), "isolation_branch": rec.isolation_branch}))
+            Ok(json!({"task_id": rec.task_id, "status": rec.status, "seq": rec.seq, "nonce": rec.nonce, "base_head": rec.base_head, "report_path": strip_verbatim_prefix(rt.full_report_path(&id).map_err(internal)?), "root": strip_verbatim_prefix(&lease.active_root), "isolation_branch": rec.isolation_branch}))
         }.await;
         if prep.is_err() {
             if pre_registered && let Ok(mut m) = self.in_process.lock() {

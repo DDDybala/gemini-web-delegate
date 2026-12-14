@@ -188,4 +188,66 @@ const promoCtx = vm.runInNewContext(
 promoCtx.probe(false);
 assert.equal(promoBtn.clicked, 1, 'non-blocking promo dialog should be auto-dismissed');
 
-console.log(`${fixtures.length} approval-card fixtures, approval priority, mixed-token match, and full-reply fingerprint passed`);
+// Verify clickMention prefers exact app name over prefix-colliding sibling MCP apps (e.g. agy vs agy-laptop)
+const laptopOpt = node('div', { role: 'option' }, 'agy-laptop\nCustom MCP App');
+const desktopOpt = node('div', { role: 'option' }, 'agy\nCustom MCP App');
+const mentionDoc = node('body', {}, '', laptopOpt, desktopOpt);
+const mentionCtx = vm.runInNewContext(
+    `${source}\nglobalThis.__gemlatch`,
+    {
+        document: mentionDoc,
+        getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', pointerEvents: 'auto' }),
+    },
+);
+assert.equal(mentionCtx.clickMention('agy'), true, 'exact mention match should succeed');
+assert.equal(desktopOpt.clicked, 1, 'clickMention("agy") must click exact "agy" option, not "agy-laptop"');
+assert.equal(laptopOpt.clicked, 0, 'clickMention("agy") must not click prefix-colliding "agy-laptop"');
+assert.equal(mentionCtx.clickMention('agy-laptop'), true, 'longer sibling mention should also match');
+assert.equal(laptopOpt.clicked, 1, 'clickMention("agy-laptop") must click "agy-laptop"');
+
+const prefixedOptA = node('div', { role: 'option' }, '@agy-pc (Custom)');
+const prefixedOptB = node('div', { role: 'option' }, '@agy (Custom)');
+const mentionDoc2 = node('body', {}, '', prefixedOptA, prefixedOptB);
+const mentionCtx2 = vm.runInNewContext(
+    `${source}\nglobalThis.__gemlatch`,
+    {
+        document: mentionDoc2,
+        getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', pointerEvents: 'auto' }),
+    },
+);
+assert.equal(mentionCtx2.clickMention('agy'), true, 'first-token mention match should succeed');
+assert.equal(prefixedOptB.clicked, 1, 'clickMention("agy") must prefer "@agy (Custom)" over "@agy-pc (Custom)"');
+assert.equal(prefixedOptA.clicked, 0);
+
+// Verify probe() ignores disabled or in-message Stop buttons so generating does not stick true
+const inMsgStop = node('button', { 'aria-label': 'Stop reading' }, 'Stop');
+const disabledStop = node('button', { 'aria-label': 'Stop response', 'aria-disabled': 'true' }, 'Stop');
+const stopDoc = node('body', {}, '', node('message-content', {}, 'Done', inMsgStop), disabledStop);
+stopDoc.readyState = 'complete';
+stopDoc.documentElement = { lang: 'en-US' };
+stopDoc.querySelector = () => null;
+const stopCtx = vm.runInNewContext(
+    `${source}\nglobalThis.__gemlatch`,
+    {
+        document: stopDoc,
+        location: { href: 'https://gemini.google.com/app/test' },
+        getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', pointerEvents: 'auto' }),
+    },
+);
+assert.equal(stopCtx.probe(false).generating, false, 'in-message and aria-disabled Stop buttons must not set generating=true');
+const activeStop = node('button', { 'aria-label': 'Stop response' }, 'Stop');
+const activeStopDoc = node('body', {}, '', node('div', { class: 'input-area-container' }, '', activeStop));
+activeStopDoc.readyState = 'complete';
+activeStopDoc.documentElement = { lang: 'en-US' };
+activeStopDoc.querySelector = (sel) => sel.includes('input-area') ? activeStopDoc.children[0] : null;
+const activeStopCtx = vm.runInNewContext(
+    `${source}\nglobalThis.__gemlatch`,
+    {
+        document: activeStopDoc,
+        location: { href: 'https://gemini.google.com/app/test' },
+        getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', pointerEvents: 'auto' }),
+    },
+);
+assert.equal(activeStopCtx.probe(false).generating, true, 'active Stop button in input area must set generating=true');
+
+console.log(`${fixtures.length} approval-card fixtures, approval priority, mixed-token match, clickMention isolation, stop-button hygiene, and full-reply fingerprint passed`);

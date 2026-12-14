@@ -15,6 +15,17 @@ Let Claude Code, Cursor, or Antigravity delegate heavy repo work to Gemini Web w
   <img src="docs/images/quota-comparison.png" alt="GemLatch quota comparison and dual-mode architecture" width="820">
 </p>
 
+## One-Step Guided Setup (No Rust Required)
+
+Setting up GemLatch on a new PC for **Antigravity / Claude Code / Cursor / Codex ↔ Gemini Web** takes 3 steps (see also [docs/quickstart-agy.md](docs/quickstart-agy.md)):
+
+1. **Run the guided installer** (auto-downloads the prebuilt GitHub Release binary with SHA256 verification, installs the plugin, writes MCP & delegation rules, initializes Tailscale Funnel + OAuth, and runs `ensure-ready` + `doctor`):
+   - **Windows**: double-click **`install.cmd`** in the repo root, or run `.\scripts\install.ps1` in PowerShell.
+   - **macOS / Linux**: run `./scripts/install.sh`.
+   - Useful flags: `-Agent all` / `--agent all`, `-FromSource` / `--from-source`, `-SkipFunnel` / `--skip-funnel`, `-InstallDaemon` / `--install-daemon`, `-NonInteractive` / `--non-interactive`.
+2. **Register in Gemini Web**: open [gemini.google.com](https://gemini.google.com) (with **English (United States)** UI) → **Preferences** → `</> Developer Mode` → **Add Custom MCP App**, paste the printed `MCP Endpoint URL` (`https://<host>/mcp`), and approve with the `Owner Code` (copied to clipboard).
+3. **Start delegating**: sign in to Google in the opened debug Chrome window, open a **new chat** in your host agent, and mention `@agy` or `@Gemini`.
+
 ## Prerequisites
 
 GemLatch relies on Google's official Custom MCP Apps / Gemini Apps Developer Mode ([gemini.google.com/devmode](https://gemini.google.com/devmode)). **The main prerequisite is an English interface**: set your Google Account language to **English (United States)** and reload Gemini Web before looking for Developer Mode.

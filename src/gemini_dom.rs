@@ -148,6 +148,7 @@ pub(crate) fn extract_nonce_result<'a>(reply: &'a str, nonce: &str) -> Option<&'
 }
 
 const BRIDGE_JS: &str = include_str!("gemini_bridge.js");
+const BRIDGE_VERSION: u32 = 4;
 const FILE_INPUT_SELECTORS: &[&str] = &[
     "input[type=\"file\"][name=\"Filedata\"]",
     "images-files-uploader input[type=\"file\"]",
@@ -162,7 +163,7 @@ async fn eval_gl(cdp: &CdpClient, call: &str) -> Result<serde_json::Value, DomEr
     if cdp.is_bridge_ready() {
         let val = cdp
             .eval_json(&format!(
-                "globalThis.__gemlatch ? globalThis.__gemlatch.{call} : {{\"__gl_missing\":true}}"
+                "globalThis.__gemlatch?.v === {BRIDGE_VERSION} ? globalThis.__gemlatch.{call} : {{\"__gl_missing\":true}}"
             ))
             .await?;
         if val.get("__gl_missing").and_then(serde_json::Value::as_bool) != Some(true) {
@@ -170,7 +171,7 @@ async fn eval_gl(cdp: &CdpClient, call: &str) -> Result<serde_json::Value, DomEr
         }
         cdp.reset_bridge_ready();
     }
-    let res = cdp.eval_json(&format!("(() => {{ if (!globalThis.__gemlatch) {{ {BRIDGE_JS} }} return globalThis.__gemlatch.{call}; }})()")).await?;
+    let res = cdp.eval_json(&format!("(() => {{ if (globalThis.__gemlatch?.v !== {BRIDGE_VERSION}) {{ {BRIDGE_JS} }} return globalThis.__gemlatch.{call}; }})()")).await?;
     cdp.mark_bridge_ready();
     Ok(res)
 }

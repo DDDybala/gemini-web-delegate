@@ -60,6 +60,8 @@ pub struct SubmitResponse {
     pub task_id: String,
     pub seq: u64,
     #[serde(default)]
+    pub nonce: Option<String>,
+    #[serde(default)]
     pub report_path: Option<PathBuf>,
     #[serde(default)]
     pub root: Option<PathBuf>,

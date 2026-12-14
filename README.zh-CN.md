@@ -15,30 +15,32 @@
   <img src="docs/images/quota-comparison-zh.png" alt="GemLatch 主代理额度对比与双模式架构" width="820">
 </p>
 
-## Antigravity-网页 Gemini 一键复刻
+## Antigravity-网页 Gemini 新手一键安装（无需安装 Rust）
 
-想直接复刻 **Antigravity ↔ 网页端 Gemini（`@agy` / `@Gemini`）** 零预读省额调度？请查看完整中文手册：**[docs/quickstart-agy.md](docs/quickstart-agy.md)**。
+想在新 PC 上 3 分钟复刻 **Antigravity ↔ 网页端 Gemini（`@agy` / `@Gemini`）** 零预读省额调度？完整中文手册见 **[docs/quickstart-agy.md](docs/quickstart-agy.md)**。
 
-```powershell
-# Windows（PowerShell 5.1+）一键编译、安装插件、写入 MCP 与规则
-.\scripts\install.ps1
+1. **运行一键引导安装**（自动检测环境、拉取预编译二进制并校验 SHA256、安装插件、写入 MCP 与规则、初始化 Tailscale Funnel + OAuth 并执行自检）：
+   - **Windows**：直接双击仓库根目录 **`install.cmd`**，或在 PowerShell 运行：
+     ```powershell
+     .\scripts\install.ps1
+     ```
+   - **macOS / Linux**：
+     ```bash
+     ./scripts/install.sh
+     ```
+2. **绑定 Gemini 网页端**：打开 [gemini.google.com](https://gemini.google.com)（账号语言设为 **English (United States)**）→ **Preferences** → `</> Developer Mode` → **Add Custom MCP App**，粘贴安装脚本输出的 `MCP Endpoint URL`（`https://<host>/mcp`）与自动复制到剪贴板的 `Owner Code` 完成授权。
+3. **开始使用**：在弹出的调试版 Chrome 中登录 Google 账号，随后在 Antigravity 中**新开一个对话**，输入 `@agy` 或 `@Gemini` 即可。
 
-# 初始化 Tailscale Funnel + OAuth 并输出 owner_code 与 https://<host>/mcp 注册信息
-.\scripts\init-oauth-funnel.ps1 -Port 18020
-```
-
-```bash
-# macOS / Linux 一键安装
-./scripts/install.sh
-```
+> 可选参数：`-Agent all`（同时配置 Antigravity / Claude / Cursor / Codex）、`-FromSource`（本地源码编译）、`-SkipFunnel`（稍后再配 Tailscale Funnel）、`-InstallDaemon`（注册开机自启）、`-NonInteractive`（静默无交互）；Linux/macOS 对应 `--agent` / `--from-source` / `--skip-funnel` / `--install-daemon` / `--non-interactive`。
 
 ### 仓库结构
 
 ```text
+├── install.cmd                 # Windows 双击一键安装入口（自动绕过 PowerShell 执行策略）
 ├── src/                        # GemLatch 网关、CDP 调度、OAuth 与 MCP stdio 桥源码
 ├── config/                     # allowlist.toml 模板与 Antigravity 全局委派规则 delegation-rule.md
 ├── plugin/gemini-web-delegate/ # Antigravity 插件本体（plugin.json、rules/AGENTS.md 等）
-├── scripts/                    # install.ps1 / install.sh / init-oauth-funnel.ps1 一键脚本
+├── scripts/                    # install.ps1 / install.sh / init-oauth-funnel.ps1 / init-oauth-funnel.sh
 ├── docs/                       # quickstart-agy.md、setup.md、delegate-guide.md、reference.md
 ├── LICENSE / NOTICE            # GNU GPLv3 开源协议与归属声明
 ```

@@ -1,5 +1,5 @@
 (() => {
-  if (globalThis.__gemlatch?.v === 2) return true;
+  if (globalThis.__gemlatch?.v === 4) return true;
   const S = {
     input: ['div.ql-editor[contenteditable="true"]', 'rich-textarea [contenteditable="true"]', 'div[role="textbox"][contenteditable="true"]'],
     send: ['button[aria-label*="Send"]', 'button[aria-label*="发送"]', 'button[aria-label*="提交"]', 'button[data-test-id="send-button"]', 'button.send-button'],
@@ -126,7 +126,16 @@
       for (const m of t.matchAll(/(\d+)\s*(hours?|hrs?|h\b|minutes?|mins?|m\b|seconds?|secs?|s\b|小时|分钟|分|秒)/g)) retryAfter += Number(m[1]) * (/^h|小时/.test(m[2]) ? 3600 : /^m|分/.test(m[2]) ? 60 : 1);
       if (!retryAfter) { const c = t.match(/\b(\d+):(\d\d)(?::(\d\d))?\b/); if (c) retryAfter = c[3] ? Number(c[1]) * 3600 + Number(c[2]) * 60 + Number(c[3]) : Number(c[1]) * 60 + Number(c[2]); }
     }
-    const input = firstVis(S.input), sendBtn = firstVis(S.send), stopBtn = firstVis(S.stop), replies = allVis(S.msg);
+    const isActiveStop = (b) => isVis(b) && !b.disabled && b.getAttribute?.('aria-disabled') !== 'true' && !b.closest?.('model-response,message-content,user-query,[hidden],[aria-hidden="true"],[inert]');
+    const findStopBtn = () => {
+      const scope = document.querySelector?.('input-area-v2,.input-area-container') || document;
+      for (const q of S.stop) for (const n of queryAll(scope, q)) if (isActiveStop(n)) return n;
+      if (scope !== document) {
+        for (const q of S.stop) for (const n of queryAll(document, q)) if (isActiveStop(n)) return n;
+      }
+      return null;
+    };
+    const input = firstVis(S.input), sendBtn = firstVis(S.send), stopBtn = findStopBtn(), replies = allVis(S.msg);
     const lastText = replies.length ? (replies[replies.length - 1].innerText || '') : '', trimmed = lastText.trim();
     const activeMode = findModeControls(S.mode, input).find(c => c.active && (c.sameInputRegion || c.sameMain));
     let webModel = null;
@@ -216,14 +225,32 @@
     globalThis.__gemlatchObs = obs; return true;
   }
 
+  function clickMention(t) {
+    const items = allVis(S.mention);
+    if (!items.length) return false;
+    const norm = (s) => (s || '').trim().toLowerCase().replace(/^@+/, '');
+    const firstLine = (el) => norm((el.innerText || '').split(/\r?\n/)[0] || '');
+    const fullText = (el) => norm(el.innerText || el.getAttribute?.('aria-label') || '');
+    const target = norm(t);
+    if (!target) return false;
+    const m =
+      items.find(el => firstLine(el) === target) ||
+      items.find(el => fullText(el) === target) ||
+      items.find(el => firstLine(el).split(/\s+/)[0] === target) ||
+      items.find(el => fullText(el).includes(target));
+    if (!m) return false;
+    m.click();
+    return true;
+  }
+
   globalThis.__gemlatch = {
-    v: 2, probe, clearInput, insertText, locateModelOption, listModelOptions, probeAttachments, startObserver, findApprovalCard, replyFingerprint, findModeControls, modeControlLabel,
+    v: 4, probe, clearInput, insertText, locateModelOption, listModelOptions, probeAttachments, startObserver, findApprovalCard, replyFingerprint, findModeControls, modeControlLabel,
     hasVisibleApprovalCard: (doc, sel, vis) => !!findApprovalCard(doc, sel, vis),
     readLastReply: () => { const ns = allVis(S.msg); return ns.length ? (ns[ns.length - 1].innerText || '') : ''; },
     isSendReady: () => { const b = firstVis(S.send); return !!(b && !b.disabled && b.getAttribute('aria-disabled') !== 'true'); },
     inputIsEmpty: () => { const el = firstVis(S.input); return !!(el && !(el.innerText || '').trim().length); },
     focusInput: () => { const el = firstVis(S.input); if (!el) return false; el.focus(); return true; },
-    clickMention: (t) => { const m = allVis(S.mention).find(el => (el.innerText || '').toLowerCase().includes(t)); if (!m) return false; m.click(); return true; },
+    clickMention,
     clickSend: () => { const b = firstVis(S.send); if (!b || b.disabled || b.getAttribute('aria-disabled') === 'true') return false; b.click(); return true; },
     locateMode: (t, dc) => { const c = findModeControls(S.mode, firstVis(S.input)).find(x => x.mode === t && (x.sameInputRegion || x.sameMain)); if (!c) return null; c.el.scrollIntoView?.({ block: 'center', inline: 'center' }); const pt = rectPoint(c.el); if (dc) c.el.click(); return pt; },
     locateModelPicker: (dc) => { const b = firstVis(S.picker); if (!b) return null; const pt = rectPoint(b); if (dc) b.click(); return pt; },
