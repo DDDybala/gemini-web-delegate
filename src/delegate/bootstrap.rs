@@ -180,11 +180,22 @@ pub(super) fn parse_tailscale_funnel_status(
         port_matched,
     }
 }
+fn tailscale_cli_candidates(is_macos: bool) -> &'static [&'static str] {
+    if is_macos {
+        &[
+            "tailscale",
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        ]
+    } else {
+        &["tailscale"]
+    }
+}
+
 pub(super) async fn probe_tailscale_funnel_status(
     port: Option<u16>,
 ) -> Option<TailscaleFunnelStatus> {
     Some(parse_tailscale_funnel_status(
-        &run_hidden_cmd("tailscale", &["funnel", "status"], Duration::from_secs(3)).await?,
+        &run_tailscale_cmd(&["funnel", "status"], Duration::from_secs(3)).await?,
         port,
     ))
 }
@@ -200,19 +211,25 @@ async fn resolve_public_host(explicit: Option<&str>) -> Option<(String, bool)> {
     let s = probe_tailscale_funnel_status(None).await?;
     Some((s.host?, s.funnel_on))
 }
-async fn run_hidden_cmd(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
-    let mut cmd = tokio::process::Command::new(program);
-    crate::process::apply_hidden_windows_flags_tokio(&mut cmd)
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let out = tokio::time::timeout(timeout, cmd.output())
-        .await
-        .ok()?
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+async fn run_tailscale_cmd(args: &[&str], timeout: Duration) -> Option<String> {
+    for program in tailscale_cli_candidates(cfg!(target_os = "macos")) {
+        let mut cmd = tokio::process::Command::new(program);
+        crate::process::apply_hidden_windows_flags_tokio(&mut cmd)
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        match tokio::time::timeout(timeout, cmd.output()).await {
+            Ok(Ok(out)) => {
+                return out
+                    .status
+                    .success()
+                    .then(|| String::from_utf8_lossy(&out.stdout).into_owned());
+            }
+            Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(Err(_)) | Err(_) => return None,
+        }
+    }
+    None
 }
 
 fn kill_stale_gateway_pid(runtime_dir: &Path) {
@@ -626,8 +643,7 @@ async fn ensure_tailscale_funnel(
     {
         return false;
     }
-    if run_hidden_cmd(
-        "tailscale",
+    if run_tailscale_cmd(
         &["funnel", "--bg", &port.to_string()],
         Duration::from_secs(5),
     )
@@ -934,7 +950,7 @@ pub async fn run_ensure_ready(opts: EnsureReadyOptions, json_format: bool) -> i3
 
 #[cfg(test)]
 mod tests {
-    use super::parse_tailscale_funnel_status;
+    use super::{parse_tailscale_funnel_status, tailscale_cli_candidates};
     #[test]
     fn parses_tailscale_funnel_status_output() {
         let sample =
@@ -946,5 +962,13 @@ mod tests {
                 && p.port_matched
                 && !parse_tailscale_funnel_status(sample, Some(1802)).port_matched
         );
+        assert_eq!(
+            tailscale_cli_candidates(true),
+            &[
+                "tailscale",
+                "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+            ]
+        );
+        assert_eq!(tailscale_cli_candidates(false), &["tailscale"]);
     }
 }

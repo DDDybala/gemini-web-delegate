@@ -124,6 +124,8 @@ pub(super) struct McpStdioArgs {
     pub(super) cdp_port: u16,
     #[arg(long, default_value = "agy")]
     pub(super) mention: String,
+    #[arg(long)]
+    pub(super) ui_mode: Option<String>,
     #[arg(long = "web-model", default_value = "Neon,Hydrogen")]
     pub(super) web_models: Vec<String>,
     #[arg(long, default_value = "high")]
@@ -142,6 +144,8 @@ pub(super) struct SetupAgentArgs {
     pub(super) cdp_port: u16,
     #[arg(long, default_value = "agy")]
     pub(super) mention: String,
+    #[arg(long)]
+    pub(super) ui_mode: Option<String>,
     #[arg(long, default_value = "Neon,Hydrogen")]
     pub(super) web_model: String,
     #[arg(long, default_value = "high")]

@@ -1,5 +1,11 @@
 # Changelog / 更新说明
 
+## Unreleased
+
+- **Configurable `mcp-stdio` UI mode / 支持配置 `mcp-stdio` 界面模式**: Add `--ui-mode` and `GEMLATCH_UI_MODE` fallback (plus per-call `options.ui_mode` override and `none`/`auto` opt-out) to `mcp-stdio`, `setup-agent`, and `install.sh` / `install.ps1` while preserving `"task"` as the default when omitted. / 为 `mcp-stdio`、`setup-agent` 与引导安装脚本新增 `--ui-mode`（支持 `GEMLATCH_UI_MODE`、单次 `options.ui_mode` 覆盖及 `none`/`auto` 跳过），未配置时保持默认 `task`。
+- **Mode-switch `@mention` recovery / 模式切换后提及弹层恢复**: Reset input focus with CDP `Input.insertText` retry on mention lookup failures and perform a single bounded `reload_ignore_cache` retry in `prepare_and_send` when `SendFailed` follows an in-tab UI mode switch. / 提及重试时重置聚焦改用 CDP `Input.insertText`，并在页面原地切换模式后首次遭遇 `SendFailed` 时执行单次刷新重试。
+- **macOS `Tailscale.app` CLI fallback / macOS Tailscale 路径回退**: Fall back to `/Applications/Tailscale.app/Contents/MacOS/Tailscale` in `bootstrap`/`doctor`, `scripts/install.sh`, and `scripts/init-oauth-funnel.sh` when `tailscale` is not in `$PATH`, and document `SendFailed` (`--ui-mode chat`) troubleshooting in `docs/`. / 当 `tailscale` 不在默认 `$PATH` 时自动回退探测 macOS 应用包内路径，并在文档中补充 `--ui-mode chat` 排障指引。
+
 ## 0.6.6 (2026-12-12)
 
 - **Verified recovery artifacts / 恢复产物完整性**: Preserve complete text and binary patches in protected local storage, verify hashes, and replay against the recorded base before worktree cleanup. Failed, incomplete, or oversized exports retain the worktree and report its location. / 清理隔离工作树前保存完整文本与二进制补丁，校验哈希并对记录的基线重放；无法证明可恢复或导出超限时保留工作树并报告位置。

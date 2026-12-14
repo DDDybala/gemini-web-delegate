@@ -1380,7 +1380,7 @@ impl DelegatePage<'_> {
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         };
-        let mut mutated = false;
+        let (mut mutated, mut ui_mode_switched) = (false, false);
         if let Some(req) = opts.ui_mode.as_deref() {
             if opts.continue_chat && web_meta.ui_mode.is_none() {
                 let saved = session.and_then(|s| s.ui_mode.as_deref());
@@ -1408,6 +1408,7 @@ impl DelegatePage<'_> {
                 }
             } else if !ui_mode_matches(web_meta.ui_mode.as_deref(), req) {
                 mutated = true;
+                ui_mode_switched = true;
                 web_meta.ui_mode = Some(
                     ensure_ui_mode(cdp, selectors, req)
                         .await
@@ -1504,22 +1505,46 @@ impl DelegatePage<'_> {
             trig.push_str(&format!(" Note: {} file(s) are attached directly to this message; inspect them alongside the task instructions.", validated_attachments.len()));
         }
         let trig = self.redactor.redact(TextKind::Source, &trig);
-        send_prompt(
-            cdp,
-            selectors,
-            (!skip_mention).then_some(opts.mention.as_deref()).flatten(),
-            &trig,
-            2,
-            true,
-        )
-        .await
-        .map_err(|e| match e {
-            DomError::ApprovalRequired { .. } => StartError::from_dom(e),
+        let mention = (!skip_mention).then_some(opts.mention.as_deref()).flatten();
+        let map_send_err = |err: DomError| match err {
+            DomError::ApprovalRequired { .. } => StartError::from_dom(err),
             _ => StartError::Delegate(derr(
                 DelegateErrorKind::CdpUnavailable,
-                format!("failed to send trigger prompt: {e}"),
+                format!("failed to send trigger prompt: {err}"),
             )),
-        })?;
+        };
+        if let Err(err) = send_prompt(cdp, selectors, mention, &trig, 2, true).await {
+            if matches!(err, DomError::SendFailed)
+                && ui_mode_switched
+                && !reuse
+                && cdp.reload_ignore_cache().await.is_ok()
+            {
+                let reload_dl = Instant::now() + Duration::from_secs(15);
+                let mut reloaded_ok = false;
+                while Instant::now() < reload_dl {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    if let Ok(p) = probe_unblocked_page(cdp, selectors).await
+                        && p.input_ready
+                        && !p.generating
+                        && opts
+                            .ui_mode
+                            .as_deref()
+                            .is_none_or(|req| ui_mode_matches(p.ui_mode.as_deref(), req))
+                    {
+                        baseline = ReplyBaseline::from_probe(&p);
+                        reloaded_ok = true;
+                        break;
+                    }
+                }
+                if reloaded_ok {
+                    send_prompt(cdp, selectors, mention, &trig, 2, true)
+                        .await
+                        .map_err(map_send_err)?;
+                    return Ok(baseline);
+                }
+            }
+            return Err(map_send_err(err));
+        }
         Ok(baseline)
     }
 }

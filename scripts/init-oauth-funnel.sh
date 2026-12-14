@@ -51,21 +51,30 @@ funnel_matches_port() {
   printf '%s\n' "$text" | grep -q "Funnel on" && printf '%s\n' "$text" | grep -Eq ":${port}([^0-9]|$)"
 }
 
+find_tailscale() {
+  if command -v tailscale >/dev/null 2>&1; then
+    command -v tailscale
+  elif [ "$(uname -s)" = "Darwin" ] && [ -x "/Applications/Tailscale.app/Contents/MacOS/Tailscale" ]; then
+    echo "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+  fi
+}
+
 echo "==> [1/3] Checking Tailscale Funnel on port $PORT..."
-if ! command -v tailscale >/dev/null 2>&1; then
-  echo "Error: tailscale CLI not found in PATH. Install Tailscale (https://tailscale.com/download) and sign in first." >&2
+TAILSCALE_BIN="$(find_tailscale || true)"
+if [ -z "$TAILSCALE_BIN" ]; then
+  echo "Error: tailscale CLI not found in PATH or /Applications/Tailscale.app. Install Tailscale (https://tailscale.com/download) and sign in first." >&2
   exit 1
 fi
 
-STATUS_TEXT="$(tailscale funnel status 2>&1 || true)"
+STATUS_TEXT="$("$TAILSCALE_BIN" funnel status 2>&1 || true)"
 if ! funnel_matches_port "$STATUS_TEXT" "$PORT"; then
-  echo "Enabling Tailscale Funnel: tailscale funnel --bg $PORT ..."
-  if ! tailscale funnel --bg "$PORT"; then
+  echo "Enabling Tailscale Funnel: $TAILSCALE_BIN funnel --bg $PORT ..."
+  if ! "$TAILSCALE_BIN" funnel --bg "$PORT"; then
     echo "Error: tailscale funnel --bg $PORT failed. Ensure Tailscale is signed in and Funnel is enabled in your tailnet ACLs." >&2
     exit 1
   fi
   sleep 1
-  STATUS_TEXT="$(tailscale funnel status 2>&1 || true)"
+  STATUS_TEXT="$("$TAILSCALE_BIN" funnel status 2>&1 || true)"
 fi
 
 if [ -z "$PUBLIC_HOST" ]; then

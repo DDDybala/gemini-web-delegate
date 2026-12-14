@@ -58,6 +58,7 @@
 | `-Port` | `18020` | 本地 GemLatch 网关端口 |
 | `-CdpPort` | `9222` | Chrome CDP 调试端口 |
 | `-Mention` | `agy` | Gemini Developer Mode 中的 Custom MCP App 名称（不带 `@`） |
+| `-UiMode` | 留空（`mcp-stdio` 默认 `task`） | 可选，写入 MCP 启动参数的 `--ui-mode`（如 `chat`、`task` 或 `none`） |
 | `-WebModel` | `Neon,Hydrogen` | 候选 Gemini 网页端模型列表 |
 | `-Thinking` | `high` | 思考模式档位 |
 | `-FromSource` | 关闭 | 强制使用本地 `cargo build --release` 从源码编译 |
@@ -82,7 +83,7 @@ chmod +x ./scripts/install.sh ./scripts/init-oauth-funnel.sh
 ./scripts/install.sh
 ```
 
-支持 `--agent`、`--port`、`--cdp-port`、`--mention`、`--web-model`、`--thinking`、`--from-source`、`--skip-build`、`--skip-funnel`、`--install-daemon`、`--non-interactive`、`--force`。插件安装到 `~/.gemini/config/plugins/gemini-web-delegate`，配置目录位于 `~/.config/gemini-long-tx-proxy/`，二进制位于 `bin/gemlatch`（Apple Silicon macOS 与 x86_64 Linux 自动下载预编译包）。
+支持 `--agent`、`--port`、`--cdp-port`、`--mention`、`--ui-mode`、`--web-model`、`--thinking`、`--from-source`、`--skip-build`、`--skip-funnel`、`--install-daemon`、`--non-interactive`、`--force`。插件安装到 `~/.gemini/config/plugins/gemini-web-delegate`，配置目录位于 `~/.config/gemini-long-tx-proxy/`，二进制位于 `bin/gemlatch`（Apple Silicon macOS 与 x86_64 Linux 自动下载预编译包）。macOS 桌面版 `Tailscale.app` 即使未把 `tailscale` 加入 `$PATH`，脚本与 `gemlatch` 均会自动回退探测 `/Applications/Tailscale.app/Contents/MacOS/Tailscale`。
 
 ## 4. 单独初始化公网 HTTPS（Tailscale Funnel）与 OAuth
 
@@ -151,6 +152,7 @@ chmod +x ./scripts/install.sh ./scripts/init-oauth-funnel.sh
 |---|---|---|---|
 | `4` | `needs_human` | Google 登录态过期、触发 CAPTCHA 人机验证，或网页端弹出 **Allow / Deny** 写操作审批卡片超时 | 切到 `gemlatch-chrome-profile` 对应的 Chrome 窗口完成登录/验证码或点击 **Allow**，随后重新派单或继续当前任务 |
 | `15` | `rate_limited` | `--web-model` 配置的全部候选模型均进入冷却期 | 查看返回的 `retry_after_sec` 等待冷却结束，或在 `setup-agent` 中调整 `--web-model` 候选列表 |
+| `failed to send trigger prompt` (`SendFailed`) | 发送失败 | 部分账号或网页端前端在 `task` 模式下阻止带 `@Agy` 的消息提交，或同一标签页切换模式后 `@` 弹层未弹出 | 在 `mcp_config.json` 为 `gemlatch mcp-stdio` 传入 `--ui-mode chat`（或设置 `GEMLATCH_UI_MODE=chat`），关闭旧标签页并重启 Antigravity 使新参数生效 |
 
 ## 8. 后台常驻（`daemon install`）
 

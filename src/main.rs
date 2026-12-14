@@ -237,6 +237,18 @@ fn main() {
     }
 }
 
+fn normalize_non_empty(val: Option<String>) -> Option<String> {
+    val.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
+fn resolve_mcp_ui_mode(cli: Option<String>, env_val: Option<String>) -> Option<String> {
+    match normalize_non_empty(cli.or(env_val)) {
+        Some(m) if m.eq_ignore_ascii_case("none") || m.eq_ignore_ascii_case("auto") => None,
+        Some(m) => Some(m),
+        None => Some("task".into()),
+    }
+}
+
 async fn async_main(cli: Cli) {
     let fmt = |f| match f {
         CliFormat::Json => OutputFormat::Json,
@@ -299,11 +311,9 @@ async fn async_main(cli: Cli) {
                 attach_any: a.attach_any,
                 review_feedback: a.review_feedback,
                 mention: a.mention.or_else(|| std::env::var("GEMLATCH_MENTION").ok()),
-                ui_mode: a
-                    .ui_mode
-                    .or_else(|| std::env::var("GEMLATCH_UI_MODE").ok())
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty()),
+                ui_mode: normalize_non_empty(
+                    a.ui_mode.or_else(|| std::env::var("GEMLATCH_UI_MODE").ok()),
+                ),
                 web_model_candidates,
                 thinking_tier: a
                     .thinking
@@ -370,6 +380,7 @@ async fn async_main(cli: Cli) {
                 port: a.port,
                 cdp_port: a.cdp_port,
                 mention: a.mention,
+                ui_mode: resolve_mcp_ui_mode(a.ui_mode, std::env::var("GEMLATCH_UI_MODE").ok()),
                 web_models: parse_web_model_candidates(&a.web_models),
                 thinking: a.thinking,
                 auto_approve_safe_tools: a.auto_approve_safe_tools,
@@ -381,6 +392,7 @@ async fn async_main(cli: Cli) {
             port: a.port,
             cdp_port: a.cdp_port,
             mention: a.mention,
+            ui_mode: normalize_non_empty(a.ui_mode),
             web_model: a.web_model,
             thinking: a.thinking,
             dry_run: a.dry_run,

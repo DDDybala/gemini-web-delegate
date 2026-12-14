@@ -22,7 +22,7 @@ Setting up GemLatch on a new PC for **Antigravity / Claude Code / Cursor / Codex
 1. **Run the guided installer** (auto-downloads the prebuilt GitHub Release binary with SHA256 verification, installs the plugin, writes MCP & delegation rules, initializes Tailscale Funnel + OAuth, and runs `ensure-ready` + `doctor`):
    - **Windows**: double-click **`install.cmd`** in the repo root, or run `.\scripts\install.ps1` in PowerShell.
    - **macOS / Linux**: run `./scripts/install.sh`.
-   - Useful flags: `-Agent all` / `--agent all`, `-FromSource` / `--from-source`, `-SkipFunnel` / `--skip-funnel`, `-InstallDaemon` / `--install-daemon`, `-NonInteractive` / `--non-interactive`.
+   - Useful flags: `-Agent all` / `--agent all`, `-UiMode chat` / `--ui-mode chat`, `-FromSource` / `--from-source`, `-SkipFunnel` / `--skip-funnel`, `-InstallDaemon` / `--install-daemon`, `-NonInteractive` / `--non-interactive`.
 2. **Register in Gemini Web**: open [gemini.google.com](https://gemini.google.com) (with **English (United States)** UI) → **Preferences** → `</> Developer Mode` → **Add Custom MCP App**, paste the printed `MCP Endpoint URL` (`https://<host>/mcp`), and approve with the `Owner Code` (copied to clipboard).
 3. **Start delegating**: sign in to Google in the opened debug Chrome window, open a **new chat** in your host agent, and mention `@agy` or `@Gemini`.
 

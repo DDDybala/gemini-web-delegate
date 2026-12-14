@@ -4,6 +4,7 @@ set -euo pipefail
 PORT=18020
 CDP_PORT=9222
 MENTION="agy"
+UI_MODE=""
 WEB_MODEL="Neon,Hydrogen"
 THINKING="high"
 AGENT="antigravity"
@@ -26,6 +27,7 @@ Options:
   --port <PORT>            Gateway port (default: 18020)
   --cdp-port <PORT>        Chrome CDP port (default: 9222)
   --mention <NAME>         Gemini Custom MCP App mention name (default: agy)
+  --ui-mode <MODE>         Optional MCP stdio UI mode gate (e.g. chat, task, none; default: task)
   --web-model <MODELS>     Candidate Gemini web models (default: Neon,Hydrogen)
   --thinking <LEVEL>       Thinking level (default: high)
   --agent <AGENT>          Target host agent: antigravity|claude|cursor|codex|all (default: antigravity)
@@ -46,6 +48,7 @@ while [ "$#" -gt 0 ]; do
     --port) PORT="$2"; shift 2 ;;
     --cdp-port) CDP_PORT="$2"; shift 2 ;;
     --mention) MENTION="$2"; shift 2 ;;
+    --ui-mode) UI_MODE="$2"; shift 2 ;;
     --web-model) WEB_MODEL="$2"; shift 2 ;;
     --thinking) THINKING="$2"; shift 2 ;;
     --agent) AGENT="$2"; shift 2 ;;
@@ -177,10 +180,19 @@ else
   echo "  [WARN] Chrome    : not detected (needed for delegate/CDP mode; install Google Chrome 136+)"
 fi
 
+find_tailscale() {
+  if command -v tailscale >/dev/null 2>&1; then
+    command -v tailscale
+  elif [ "$(uname -s)" = "Darwin" ] && [ -x "/Applications/Tailscale.app/Contents/MacOS/Tailscale" ]; then
+    echo "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+  fi
+}
+
 HAS_TAILSCALE=0
-if command -v tailscale >/dev/null 2>&1; then
+TAILSCALE_BIN="$(find_tailscale || true)"
+if [ -n "$TAILSCALE_BIN" ]; then
   HAS_TAILSCALE=1
-  echo "  [OK]   Tailscale : found in PATH"
+  echo "  [OK]   Tailscale : $TAILSCALE_BIN"
 else
   echo "  [WARN] Tailscale : not found (recommended for HTTPS Funnel: https://tailscale.com/download)"
 fi
@@ -267,14 +279,19 @@ fi
 
 (
   cd "$REPO_ROOT"
-  "$BIN_PATH" setup-agent \
-    --agent "$AGENT" \
-    --port "$PORT" \
-    --cdp-port "$CDP_PORT" \
-    --mention "$MENTION" \
-    --web-model "$WEB_MODEL" \
-    --thinking "$THINKING" \
+  SETUP_ARGS=(
+    --agent "$AGENT"
+    --port "$PORT"
+    --cdp-port "$CDP_PORT"
+    --mention "$MENTION"
+    --web-model "$WEB_MODEL"
+    --thinking "$THINKING"
     --sync-rules
+  )
+  if [ -n "$UI_MODE" ]; then
+    SETUP_ARGS+=(--ui-mode "$UI_MODE")
+  fi
+  "$BIN_PATH" setup-agent "${SETUP_ARGS[@]}"
 )
 
 echo "==> [5/6] Configuring Tailscale Funnel & OAuth..."

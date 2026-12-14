@@ -23,6 +23,7 @@ pub struct SetupAgentOptions {
     pub port: u16,
     pub cdp_port: u16,
     pub mention: String,
+    pub ui_mode: Option<String>,
     pub web_model: String,
     pub thinking: String,
     pub dry_run: bool,
@@ -39,10 +40,8 @@ pub fn run_setup_agent(opts: SetupAgentOptions) -> i32 {
     }
 }
 
-fn apply_setup(opts: &SetupAgentOptions, out: &mut impl Write) -> io::Result<()> {
-    let (exe, home) = (strip_verbatim_prefix(env::current_exe()?), home_dir()?);
-    let exe_str = exe.display().to_string();
-    let args: Vec<String> = [
+fn build_mcp_stdio_args(opts: &SetupAgentOptions) -> Vec<String> {
+    let mut args: Vec<String> = [
         "mcp-stdio",
         "--port",
         &opts.port.to_string(),
@@ -59,6 +58,22 @@ fn apply_setup(opts: &SetupAgentOptions, out: &mut impl Write) -> io::Result<()>
     .into_iter()
     .map(str::to_owned)
     .collect();
+    if let Some(mode) = opts
+        .ui_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        args.push("--ui-mode".to_owned());
+        args.push(mode.to_owned());
+    }
+    args
+}
+
+fn apply_setup(opts: &SetupAgentOptions, out: &mut impl Write) -> io::Result<()> {
+    let (exe, home) = (strip_verbatim_prefix(env::current_exe()?), home_dir()?);
+    let exe_str = exe.display().to_string();
+    let args = build_mcp_stdio_args(opts);
     let all = opts.agent == SetupTargetAgent::All;
     let targets = if all {
         vec![
@@ -325,5 +340,18 @@ mod tests {
                 .join("gemlatch-delegation.md.bak")
                 .is_file()
         );
+
+        let args = build_mcp_stdio_args(&SetupAgentOptions {
+            agent: SetupTargetAgent::Antigravity,
+            port: 18020,
+            cdp_port: 9222,
+            mention: "agy".into(),
+            ui_mode: Some("chat".into()),
+            web_model: "Neon,Hydrogen".into(),
+            thinking: "high".into(),
+            dry_run: true,
+            sync_rules: false,
+        });
+        assert!(args.windows(2).any(|w| w == ["--ui-mode", "chat"]));
     }
 }

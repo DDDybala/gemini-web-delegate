@@ -306,11 +306,16 @@ pub async fn send_prompt(
         let mut clicked = false;
         for attempt in 0..2 {
             if attempt > 0 {
-                tokio::time::sleep(Duration::from_millis(120)).await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                focus_input(cdp).await?;
+                cdp.insert_text("@").await?;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                cdp.insert_text(app).await?;
+            } else {
+                insert_text_with_fallback(cdp, "@", &mut focused).await?;
+                tokio::time::sleep(Duration::from_millis(35)).await;
+                insert_text_with_fallback(cdp, app, &mut focused).await?;
             }
-            insert_text_with_fallback(cdp, "@", &mut focused).await?;
-            tokio::time::sleep(Duration::from_millis(35)).await;
-            insert_text_with_fallback(cdp, app, &mut focused).await?;
             if poll_until(
                 Duration::from_millis(1400),
                 Duration::from_millis(45),
@@ -324,6 +329,7 @@ pub async fn send_prompt(
             }
             press_escape(cdp).await;
             let _ = eval_gl(cdp, "clearInput()").await;
+            focused = false;
         }
         if !clicked {
             return Err(DomError::SendFailed);

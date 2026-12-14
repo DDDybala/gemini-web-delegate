@@ -31,7 +31,7 @@
 2. **绑定 Gemini 网页端**：打开 [gemini.google.com](https://gemini.google.com)（账号语言设为 **English (United States)**）→ **Preferences** → `</> Developer Mode` → **Add Custom MCP App**，粘贴安装脚本输出的 `MCP Endpoint URL`（`https://<host>/mcp`）与自动复制到剪贴板的 `Owner Code` 完成授权。
 3. **开始使用**：在弹出的调试版 Chrome 中登录 Google 账号，随后在 Antigravity 中**新开一个对话**，输入 `@agy` 或 `@Gemini` 即可。
 
-> 可选参数：`-Agent all`（同时配置 Antigravity / Claude / Cursor / Codex）、`-FromSource`（本地源码编译）、`-SkipFunnel`（稍后再配 Tailscale Funnel）、`-InstallDaemon`（注册开机自启）、`-NonInteractive`（静默无交互）；Linux/macOS 对应 `--agent` / `--from-source` / `--skip-funnel` / `--install-daemon` / `--non-interactive`。
+> 可选参数：`-Agent all`（同时配置 Antigravity / Claude / Cursor / Codex）、`-UiMode chat`（自定义 `mcp-stdio` 的 `--ui-mode`，默认 `task`）、`-FromSource`（本地源码编译）、`-SkipFunnel`（稍后再配 Tailscale Funnel）、`-InstallDaemon`（注册开机自启）、`-NonInteractive`（静默无交互）；Linux/macOS 对应 `--agent` / `--ui-mode` / `--from-source` / `--skip-funnel` / `--install-daemon` / `--non-interactive`。
 
 ### 仓库结构
 

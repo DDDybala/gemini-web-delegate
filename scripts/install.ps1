@@ -17,6 +17,7 @@ param(
     [int]$Port = 18020,
     [int]$CdpPort = 9222,
     [string]$Mention = "agy",
+    [string]$UiMode = "",
     [string]$WebModel = "Neon,Hydrogen",
     [string]$Thinking = "high",
     [ValidateSet("antigravity", "claude", "cursor", "codex", "all")]
@@ -232,14 +233,20 @@ if ((-not (Test-Path $DstAllowlist)) -or $Force) {
 
 Push-Location $RepoRoot
 try {
-    & $BinExe setup-agent `
-        --agent $Agent `
-        --port $Port `
-        --cdp-port $CdpPort `
-        --mention $Mention `
-        --web-model $WebModel `
-        --thinking $Thinking `
-        --sync-rules
+    $setupArgs = @(
+        "setup-agent",
+        "--agent", $Agent,
+        "--port", $Port,
+        "--cdp-port", $CdpPort,
+        "--mention", $Mention,
+        "--web-model", $WebModel,
+        "--thinking", $Thinking,
+        "--sync-rules"
+    )
+    if ($UiMode -and $UiMode.Trim()) {
+        $setupArgs += @("--ui-mode", $UiMode.Trim())
+    }
+    & $BinExe @setupArgs
     if ($LASTEXITCODE -ne 0) {
         throw "gemlatch setup-agent failed with exit code $LASTEXITCODE"
     }

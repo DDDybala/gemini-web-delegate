@@ -117,7 +117,7 @@ gemlatch delegate-batch --batch-file .gemlatch/batch.json --stop-on-error --web-
 Summary: 1 check(s) failed; resolve the Hint(s) above and re-run `gemlatch doctor`.
 ```
 
-全部就绪时，`gemlatch doctor` 会输出完整 `[PASS]` 状态以及当前观测到的 `ui_mode`、`web_model`，并附带 `tunnel`（本地隧道轻量检测，未检测到时输出 `[WARN]` 而不阻塞退出码）与 `gemini_language`（检测页面 `lang` 属性，非 `en*` 时输出 `[WARN]` 提示切至 English (US)）两项检查：
+全部就绪时，`gemlatch doctor` 会输出完整 `[PASS]` 状态以及当前观测到的 `ui_mode`、`web_model`，并附带 `tunnel`（本地隧道轻量检测，macOS 自动回退探测 `/Applications/Tailscale.app/Contents/MacOS/Tailscale`，未检测到时输出 `[WARN]` 而不阻塞退出码）与 `gemini_language`（检测页面 `lang` 属性，非 `en*` 时输出 `[WARN]` 提示切至 English (US)）两项检查：
 
 ```text
 [PASS] gateway: reachable on 127.0.0.1:3006 (version=0.6.6, tools=10, fs_mode=sandbox, root=D:\path\to\your\project)
@@ -137,7 +137,8 @@ Summary: all active checks passed (port=3006, cdp_port=9222, skip_cdp=false).
 
 `gemlatch delegate` 支持强制校验 Gemini Web 的 UI 模式与模型名称，未达标时**直接取消远端任务并以退出码 `13`（`gate_mismatch`）拒发**，避免误在普通对话或非目标模型上空耗额度：
 
-- **参数优先级**：CLI 参数（`--ui-mode` / `--web-model`） > 环境变量（`GEMLATCH_UI_MODE` / `GEMLATCH_WEB_MODEL`） > 默认不强制（`None`，仅做空白裁剪）。
+- **参数优先级**：CLI 参数（`--ui-mode` / `--web-model`） > 环境变量（`GEMLATCH_UI_MODE` / `GEMLATCH_WEB_MODEL`） > 默认值（`delegate` 子命令默认 `None`；`mcp-stdio` 未指定时默认 `task`，传 `--ui-mode none` 或 `auto` 可关闭强制切换，单次 `agy_run` 还可在 `options.ui_mode` 中覆盖）。
+- **模式切换恢复**：当 `ensure_ui_mode` 在新开标签页上实际切换了 `ui_mode` 且随后 `send_prompt` 遇到 `SendFailed` 时，Watchdog 会执行一次 `reload_ignore_cache` 后再重试发送，避免未刷新标签页 `@` 提及弹层失效。
 - **匹配语义**：
   - `--ui-mode`：忽略大小写的精确匹配（如 `task` / `chat`）。模式探测和切换共用同一套控件发现逻辑：优先使用 `selectors.toml` 的 `mode_button`，并兼容可见按钮、ARIA button/tab/menuitem 等语义控件；名称从精确文本、`aria-label`、`title`、显式 mode data 属性识别。控件必须位于输入区所属主区域，且可见、可操作、未禁用。当前状态由控件自身的 `aria-pressed`、`aria-selected`、`aria-current` 或明确的选中 class token 判断。发现 Task 按钮本身不会被当作已经处于 Task。
   - `--web-model`：支持逗号分隔或重复传参的候选模型列表（如 `"Pro,Thinking"`），按优先级依次匹配；按非字母数字分词，选择菜单项时优先精确匹配，再回退子集包含匹配。

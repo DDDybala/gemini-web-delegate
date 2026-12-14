@@ -46,6 +46,7 @@ pub(super) struct McpStdioConfig {
     pub(super) port: u16,
     pub(super) cdp_port: u16,
     pub(super) mention: String,
+    pub(super) ui_mode: Option<String>,
     pub(super) web_models: Vec<String>,
     pub(super) thinking: String,
     pub(super) auto_approve_safe_tools: bool,
@@ -498,6 +499,15 @@ fn build_opts(
         .map(|s| parse_web_model_candidates(&[s.to_owned()]))
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| cfg.web_models.clone());
+    let ui_mode = match arg(args, &["ui_mode"])
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(m) if m.eq_ignore_ascii_case("none") || m.eq_ignore_ascii_case("auto") => None,
+        Some(m) => Some(m.to_owned()),
+        None => cfg.ui_mode.clone(),
+    };
     DelegateOptions {
         acceptance_commands,
         acceptance_cwd: arg(args, &["acceptance_cwd"])
@@ -508,7 +518,7 @@ fn build_opts(
         template,
         context_files: files,
         mention: Some(cfg.mention.clone()),
-        ui_mode: Some("task".into()),
+        ui_mode,
         web_model_candidates: web_models,
         thinking_tier: Some(
             arg(args, &["thinking"])
@@ -1056,6 +1066,7 @@ mod tests {
             port: 3006,
             cdp_port: 9222,
             mention: "agy".into(),
+            ui_mode: Some("task".into()),
             web_models: vec!["Neon".into()],
             thinking: "high".into(),
             auto_approve_safe_tools: true,
@@ -1166,6 +1177,27 @@ mod tests {
             false,
         );
         assert_eq!(ro_opts.timeout_sec, DEFAULT_READONLY_TIMEOUT_SEC);
+        assert_eq!(ro_opts.ui_mode.as_deref(), Some("task"));
+        let chat_opts = build_opts(
+            &cfg,
+            PathBuf::from("."),
+            &json!({"options": {"ui_mode": "chat"}}),
+            false,
+            Some(TaskTemplate::Recon),
+            "explain".into(),
+            false,
+        );
+        assert_eq!(chat_opts.ui_mode.as_deref(), Some("chat"));
+        let auto_opts = build_opts(
+            &cfg,
+            PathBuf::from("."),
+            &json!({"options": {"ui_mode": "none"}}),
+            false,
+            Some(TaskTemplate::Recon),
+            "explain".into(),
+            false,
+        );
+        assert_eq!(auto_opts.ui_mode, None);
         let fu_opts = build_opts(
             &cfg,
             PathBuf::from("."),
