@@ -1513,7 +1513,7 @@ impl DelegatePage<'_> {
                 format!("failed to send trigger prompt: {err}"),
             )),
         };
-        if let Err(err) = send_prompt(cdp, selectors, mention, &trig, 2, true).await {
+        if let Err(err) = send_prompt(cdp, selectors, mention, &trig, 2, false).await {
             if matches!(err, DomError::SendFailed)
                 && ui_mode_switched
                 && !reuse
@@ -1537,7 +1537,7 @@ impl DelegatePage<'_> {
                     }
                 }
                 if reloaded_ok {
-                    send_prompt(cdp, selectors, mention, &trig, 2, true)
+                    send_prompt(cdp, selectors, mention, &trig, 2, false)
                         .await
                         .map_err(map_send_err)?;
                     return Ok(baseline);

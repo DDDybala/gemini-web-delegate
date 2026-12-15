@@ -285,6 +285,27 @@ async fn insert_text_with_fallback(
     Ok(())
 }
 
+fn is_send_confirmed(
+    p: &PageProbe,
+    pre_q: Option<usize>,
+    pre_replies: Option<usize>,
+    pre_was_fresh: bool,
+    input_empty: bool,
+) -> bool {
+    p.generating
+        || input_empty
+        || pre_q.is_some_and(|q| p.user_query_count > q)
+        || pre_replies.is_some_and(|r| p.reply_count > r)
+        || (pre_was_fresh && crate::delegate::is_specific_gemini_chat_url(&p.url))
+}
+
+async fn poll_input_is_empty(cdp: &CdpClient) -> Result<bool, DomError> {
+    eval_gl(cdp, "inputIsEmpty()")
+        .await?
+        .as_bool()
+        .ok_or_else(|| CdpError::Protocol("invalid input confirmation response".into()).into())
+}
+
 pub async fn send_prompt(
     cdp: &CdpClient,
     sel: &DomSelectors,
@@ -293,11 +314,16 @@ pub async fn send_prompt(
     attempts: usize,
     skip_pre_probe: bool,
 ) -> Result<(), DomError> {
-    let pre_q = if !skip_pre_probe {
-        Some(probe_unblocked_page(cdp, sel).await?.user_query_count)
+    let pre_probe = if !skip_pre_probe {
+        Some(probe_unblocked_page(cdp, sel).await?)
     } else {
         None
     };
+    let pre_q = pre_probe.as_ref().map(|p| p.user_query_count);
+    let pre_replies = pre_probe.as_ref().map(|p| p.reply_count);
+    let pre_was_fresh = pre_probe
+        .as_ref()
+        .is_some_and(|p| !crate::delegate::is_specific_gemini_chat_url(&p.url));
     let _ = eval_gl(cdp, "clearInput()").await;
     let mut focused = false;
     if let Some(app) = mention.filter(|m| !m.trim().is_empty()) {
@@ -360,7 +386,26 @@ pub async fn send_prompt(
     .await;
     for attempt in 0..attempts {
         if attempt > 0 {
-            probe_unblocked_page(cdp, sel).await?;
+            let p = probe_unblocked_page(cdp, sel).await?;
+            let empty = poll_input_is_empty(cdp).await?;
+            if is_send_confirmed(&p, pre_q, pre_replies, pre_was_fresh, empty) {
+                return Ok(());
+            }
+            if !p.input_ready {
+                // Input unmounted mid-navigation; wait briefly instead of double-sending.
+                let nav_dl = tokio::time::Instant::now() + Duration::from_secs(3);
+                while tokio::time::Instant::now() < nav_dl {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    let np = probe_unblocked_page(cdp, sel).await?;
+                    let n_empty = poll_input_is_empty(cdp).await?;
+                    if is_send_confirmed(&np, pre_q, pre_replies, pre_was_fresh, n_empty) {
+                        return Ok(());
+                    }
+                    if np.input_ready {
+                        break;
+                    }
+                }
+            }
         }
         if !eval_gl(cdp, "clickSend()")
             .await?
@@ -369,25 +414,19 @@ pub async fn send_prompt(
         {
             cdp.press_key("Enter", "Enter", 13).await?;
         }
-        let (dl, mut step) = (tokio::time::Instant::now() + Duration::from_secs(3), 40u64);
+        let wait_secs = if attempt == 0 { 7 } else { 4 };
+        let (dl, mut step) = (tokio::time::Instant::now() + Duration::from_secs(wait_secs), 40u64);
         while tokio::time::Instant::now() < dl {
             tokio::time::sleep(Duration::from_millis(step)).await;
             step = (step + 30).min(120);
             let p = probe_unblocked_page(cdp, sel).await?;
-            if p.generating
-                || pre_q.is_some_and(|q| p.user_query_count > q)
-                || eval_gl(cdp, "inputIsEmpty()")
-                    .await?
-                    .as_bool()
-                    .ok_or_else(|| {
-                        CdpError::Protocol("invalid input confirmation response".into())
-                    })?
-            {
+            let empty = poll_input_is_empty(cdp).await?;
+            if is_send_confirmed(&p, pre_q, pre_replies, pre_was_fresh, empty) {
                 return Ok(());
             }
         }
         if attempt + 1 < attempts {
-            focus_input(cdp).await?;
+            let _ = focus_input(cdp).await;
         }
     }
     Err(DomError::SendFailed)
@@ -1029,5 +1068,38 @@ mod tests {
                 && !thinking_tier_already_active(None, "high")
                 && BRIDGE_JS.contains("globalThis.__gemlatch")
         );
+    }
+
+    #[test]
+    fn send_confirmation_accepts_chat_url_transition_or_query_growth() {
+        let bare = PageProbe {
+            url: "https://gemini.google.com/app".into(),
+            user_query_count: 0,
+            reply_count: 0,
+            generating: false,
+            ..Default::default()
+        };
+        assert!(!is_send_confirmed(&bare, Some(0), Some(0), true, false));
+
+        // New conversation created (/app -> /app/<id>) confirms send even before Stop renders
+        let navigated = PageProbe {
+            url: "https://gemini.google.com/app/0d0a296ebd1b01ed".into(),
+            ..bare.clone()
+        };
+        assert!(is_send_confirmed(&navigated, Some(0), Some(0), true, false));
+        // If already in a specific chat, URL alone does not confirm
+        assert!(!is_send_confirmed(&navigated, Some(1), Some(1), false, false));
+
+        // User query or reply growth confirms
+        let query_grew = PageProbe {
+            user_query_count: 1,
+            ..bare.clone()
+        };
+        assert!(is_send_confirmed(&query_grew, Some(0), Some(0), true, false));
+        let reply_grew = PageProbe {
+            reply_count: 1,
+            ..bare
+        };
+        assert!(is_send_confirmed(&reply_grew, Some(0), Some(0), true, false));
     }
 }
